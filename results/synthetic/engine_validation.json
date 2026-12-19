@@ -1,0 +1,61 @@
+{
+ "WARNING": "SYNTHETIC DATA - engine validation only, not trading performance",
+ "cost_drag_random_walk": {
+  "trades": 563,
+  "mean_net_r": -0.025230801583777877,
+  "mean_cost_r": 0.059281352205447,
+  "mean_gross_r": 0.034050550621669125,
+  "gross_r_std_error": 0.03785036054037818,
+  "gross_r_within_3se_of_zero": true,
+  "interpretation": "On a driftless random walk the gross edge is ~0 and the net result equals minus costs."
+ },
+ "positive_control_injected_trend": {
+  "ema_cross_H1": {
+   "net_profit_pct": 84.08746258387458,
+   "profit_factor": 1.708190598093276,
+   "trades": 169
+  },
+  "donchian_H1": {
+   "net_profit_pct": 39.19063263330291,
+   "profit_factor": 1.3857829397783008,
+   "trades": 178
+  },
+  "ema_cross_H4": {
+   "net_profit_pct": 35.43343796972174,
+   "profit_factor": 3.0289348677881347,
+   "trades": 37
+  },
+  "donchian_H4": {
+   "net_profit_pct": 41.84114345945249,
+   "profit_factor": 4.095815757226226,
+   "trades": 41
+  },
+  "interpretation": "With a strong injected uptrend, trend-following longs must be profitable."
+ },
+ "lookahead_demo": {
+  "leaky_net_profit_pct": 416963393112.82947,
+  "leaky_win_rate_pct": 98.7987987987988,
+  "detected_by_truncation_test": true,
+  "interpretation": "A strategy that peeks one bar ahead looks spectacular; the truncation test flags it."
+ },
+ "protocol_false_positive_rate": {
+  "pairs_tested": 56,
+  "account": {
+   "status_counts": {
+    "rejected_dev": 56
+   },
+   "candidates_on_pure_noise": 0,
+   "dev_pass_on_pure_noise": 0,
+   "mean_oos_net_pct": -8.429637551177587
+  },
+  "fractional": {
+   "status_counts": {
+    "rejected_dev": 56
+   },
+   "candidates_on_pure_noise": 0,
+   "dev_pass_on_pure_noise": 0,
+   "mean_oos_net_pct": -4.144298252425612
+  },
+  "interpretation": "Every strategy/timeframe was put through the full protocol on random-walk data with no edge. Any 'candidate' here would be a false positive."
+ }
+}

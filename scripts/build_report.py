@@ -64,13 +64,27 @@ def main():
                  "وسيط السبريد $": f(v["median_spread_open"], 3), "وسيط مدى الشمعة $": f(v["median_range"], 2)}
                 for tf, v in sorted(dq.get("timeframes", {}).items(), key=lambda kv: TF_ORDER.index(kv[0]))]
         md += [table(pd.DataFrame(rows)), ""]
-        for key, name in (("h1_quality", "H1 (ملفات ساعية)"), ("m1_quality", "M1 (ملفات دقيقة)")):
+        for key, name in (("m1_quality", "بيانات الأسعار M1 (HistData + سد الساعات الناقصة من Dukascopy)"),
+                          ("h1_quality", "بيانات Dukascopy الساعية (للسبريد والتحقق فقط؛ كاملة حتى 2023/06 ثم عيّنة أشهر)")):
             q = dq.get(key)
             if q:
                 md += [f"**جودة {name}:** صفوف {f(q['rows'], 0)}، تكرار {q['duplicate_timestamps']}، مفقود {q['nan_values']}، "
                        f"OHLC غير متسق {q['ohlc_inconsistent']}، قفزات شاذة {q['return_spikes']}، فجوات غير متوقعة "
                        f"{q.get('gaps_unexpected', 0)} (منها > 60 دقيقة: {q.get('gaps_unexpected_over_60min', 0)})، "
                        f"أيام عمل مفقودة {q['missing_weekdays']}، سليم: {'نعم' if q['ok'] else 'لا'}.", ""]
+        pt = dq.get("patch")
+        if pt:
+            md += [f"**سد الفجوات:** {pt['missing_hours_in_histdata']} ساعة غائبة في HistData وموجودة في Dukascopy "
+                   f"(حسب السنة: {pt['by_year']})؛ سُدّ منها {pt.get('hours_patched_at_minute_level', 0)} على مستوى الدقيقة "
+                   f"و{pt.get('hours_patched_from_dukascopy_hourly', 0)} على مستوى الساعة.", ""]
+        iv = dq.get("intraday_vs_dukascopy_h1")
+        if iv and iv.get("overlap_hours"):
+            lag = iv.get("return_corr_by_lag_hours", {})
+            md += [f"**تطابق HistData مع Dukascopy (ساعياً):** {iv['overlap_hours']:,} ساعة مشتركة، ارتباط العوائد "
+                   f"{f(iv.get('hourly_return_corr'), 4)} (بإزاحة −1/0/+1 ساعة: {f(lag.get('-1'), 3)} / {f(lag.get('0'), 4)} / {f(lag.get('1'), 3)})، "
+                   f"إغلاقات متطابقة {f((iv.get('share_hours_identical_close') or 0) * 100, 1, '%')}.", ""]
+            sp = dq.get("spread_model_median_by_year", {})
+            md += ["**وسيط السبريد الحقيقي (Dukascopy) حسب السنة:** " + "، ".join(f"{y}: {f(v, 2)}$" for y, v in sp.items()), ""]
         cc = dq.get("cross_check")
         if cc and cc.get("overlap_days"):
             md += [f"**مقارنة مع مصدر مستقل ({cc['reference']}):** أيام مشتركة {cc['overlap_days']}، "

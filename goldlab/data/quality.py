@@ -36,12 +36,13 @@ def quality_report(df: pd.DataFrame, tf_minutes: int = 1, spike_threshold_pct: f
     rep["max_abs_return_pct"] = float(np.max(np.abs(lr)) * 100)
     rep["moves_over_1pct"] = int((np.abs(lr) > 0.01).sum())
     # bad-tick signature: a large move that is (mostly) reversed on the next bar
-    thr = spike_threshold_pct / 100.0
+    # threshold scales with sqrt(bar length): 0.5% for M1 bars ~ 3.9% for H1 bars
+    thr = spike_threshold_pct / 100.0 * np.sqrt(tf_minutes)
     big = np.abs(lr[:-1]) > thr
     reverts = (lr[:-1] * lr[1:] < 0) & (np.abs(lr[1:]) >= 0.8 * np.abs(lr[:-1]))
     spikes = np.where(big & reverts)[0]
     rep["return_spikes"] = int(spikes.size)
-    rep["return_spike_definition"] = f"|move| > {spike_threshold_pct}% reversed >= 80% on the next bar"
+    rep["return_spike_definition"] = f"|move| > {thr * 100:.2f}% reversed >= 80% on the next bar"
     rep["return_spike_examples"] = [str(idx[i + 1]) for i in spikes[:10]]
     top = np.argsort(-np.abs(lr))[:10]
     rep["largest_moves"] = [

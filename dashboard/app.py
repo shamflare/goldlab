@@ -66,7 +66,7 @@ def page_overview():
     rc = meta["config"]["research"]
     st.subheader("البيانات والمنهجية")
     cards([
-        ("مصدر البيانات", "Dukascopy", "BID + ASK دقيقة واحدة، UTC"),
+        ("مصدر البيانات", "HistData + Dukascopy", "أسعار الدقيقة + سبريد BID/ASK حقيقي"),
         ("بداية البيانات", (q.get("start") or "—")[:10], None),
         ("نهاية البيانات", (q.get("end") or "—")[:10], None),
         ("عدد الشموع (المصدر)", fmt(q.get("rows"), 0), "دقيقة" if (dq or {}).get("m1_quality") else "ساعة"),
@@ -76,6 +76,9 @@ def page_overview():
     st.subheader("الخلاصة")
     acc = lb["status"].value_counts()
     frac = lb["frac_status"].value_counts()
+    if not acc.get("candidate", 0) and not frac.get("candidate", 0):
+        banner("<b>الحكم: لم تجتز أي استراتيجية شروط القبول.</b> رُفضت الأزواج الـ 56 كلها في فترة التطوير (Walk-Forward 2019–2024) "
+               "في النمطين. التفاصيل والأسباب في التقرير <code>docs/REPORT_AR.md</code>.", "warn")
     cards([
         ("أزواج (استراتيجية × فريم)", fmt(len(lb), 0), "مختبرة بالكامل"),
         ("مرشّحة — حساب 500$", fmt(acc.get("candidate", 0), 0), "اجتازت التطوير والاختبار النهائي",
@@ -92,13 +95,15 @@ def page_overview():
         ("oos_max_dd_pct", "أقصى تراجع % خارج العينة"), ("hold_net_pct", "صافي الربح % في الاختبار النهائي"),
         ("dsr", "شارب المُصحَّح DSR")], format_func=lambda x: x[1])
     col = p(metric[0], mode)
-    piv = lb.assign(short=lb["strategy"].map(SHORT_AR)).pivot(index="short", columns="timeframe", values=col).reindex(columns=TF_ORDER)
+    tcol = p("hold_trades" if metric[0].startswith("hold") else "oos_trades", mode)
+    vals = lb[col].where(lb[tcol].fillna(0) > 0)  # no trades -> blank, not a fake 0
+    piv = lb.assign(short=lb["strategy"].map(SHORT_AR), v=vals).pivot(index="short", columns="timeframe", values="v").reindex(columns=TF_ORDER)
     zmid = 1.0 if "pf" in metric[0] else 0.5 if metric[0] == "dsr" else 0.0
     suffix = "%" if "pct" in metric[0] else ""
     show(diverging_heatmap(piv.values, piv.columns.tolist(), piv.index.tolist(), metric[1],
                                       height=440, suffix=suffix, zmid=zmid, fmt_digits=2 if not suffix else 1))
-    st.caption("الخانات الفارغة (—) تعني عدم وجود صفقات، أو أن الاستراتيجية غير مطبّقة على هذا الفريم "
-               "(استراتيجيات الجلسات تعمل على الفريمات اللحظية فقط).")
+    st.caption("الخانات الفارغة (—) تعني عدم وجود صفقات (لم يوجد إعداد رابح داخل العينة، أو تُخطيت كل الإشارات بسبب الحد الأدنى للوت)، "
+               "أو أن الاستراتيجية غير مطبّقة على هذا الفريم (استراتيجيات الجلسات للفريمات اللحظية فقط).")
     st.subheader("أفضل النتائج خارج العينة (للمقارنة فقط)")
     top = lb.sort_values(p("oos_sharpe", mode), ascending=False).head(10)
     top_tbl = pd.DataFrame({

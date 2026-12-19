@@ -94,3 +94,29 @@ def test_cross_check_daily():
 def test_synthetic_is_flagged():
     m1 = generate_m1("2024-01-08", "2024-01-09")
     assert is_synthetic(m1)
+
+
+def test_hourly_month_file_and_spread_model(tmp_path):
+    y, m = 2021, 3
+    base = dt.date(y, m, 1)
+    idx = pd.Timestamp(base, tz="UTC") + pd.to_timedelta(np.arange(48), unit="h")
+    p = 1700 + np.arange(48) * 0.1
+    bid = pd.DataFrame({"open": p, "high": p + 1, "low": p - 1, "close": p + 0.05, "volume": 1.0},
+                       index=pd.DatetimeIndex(idx, name="time"))
+    bid.iloc[5, bid.columns.get_loc("volume")] = 0.0
+    ask = bid.copy()
+    for c in ["open", "high", "low", "close"]:
+        ask[c] = bid[c] + 0.3
+    for side, df in (("BID", bid), ("ASK", ask)):
+        f = dk.raw_month_path(tmp_path, "XAUUSD", y, m, side)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(dk.encode_candles(df, base, 1000.0))
+    assert dk.month_url("XAUUSD", 2021, 3, "BID").endswith("/2021/02/BID_candles_hour_1.bi5")
+    h1 = dk.build_h1("XAUUSD", base, base, tmp_path)
+    assert len(h1) == 47 and h1.index[0] == idx[0]
+    np.testing.assert_allclose(h1["spread_open"], 0.3, atol=1e-9)
+    model = dk.spread_model(h1)
+    m1 = _m1(dt.date(2021, 3, 2)).assign(spread_open=np.nan, spread_close=np.nan)
+    filled = dk.apply_spread_model(m1, model)
+    np.testing.assert_allclose(filled["spread_open"], 0.3, atol=1e-9)
+    assert filled["spread_modelled"].all()

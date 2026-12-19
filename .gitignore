@@ -11,3 +11,4 @@ data/cache/
 # heavy intermediate artefacts
 results/**/tmp/
 .streamlit/secrets.toml
+data/reference/

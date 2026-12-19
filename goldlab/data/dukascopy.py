@@ -83,20 +83,58 @@ def _empty() -> pd.DataFrame:
     )
 
 
-def _fetch(session, url: str, retries: int = 5, timeout: float = 30.0) -> bytes | None:
-    """Return bytes, b'' for an existing-but-empty file, or None for 404."""
-    delay = 1.0
+class RateLimiter:
+    """Global minimum spacing between requests (shared by all threads)."""
+
+    def __init__(self, min_interval: float):
+        import threading
+        self.min_interval = min_interval
+        self._lock = threading.Lock()
+        self._next = 0.0
+
+    def wait(self):
+        with self._lock:
+            now = time.monotonic()
+            t = max(now, self._next)
+            self._next = t + self.min_interval
+        if t > now:
+            time.sleep(t - now)
+
+    def penalize(self, seconds: float):
+        """After a 429 everybody pauses."""
+        with self._lock:
+            self._next = max(self._next, time.monotonic() + seconds)
+
+
+def _fetch(session, url: str, limiter: RateLimiter | None = None, retries: int = 12,
+           timeout: float = 40.0) -> bytes | None:
+    """Return bytes (possibly b'' for an empty day) or None for 404.
+
+    The public datafeed answers HTTP 429 when requests come too fast; we back
+    off (honouring Retry-After) instead of hammering it.
+    """
+    delay = 5.0
     for attempt in range(retries):
+        if limiter:
+            limiter.wait()
         try:
             r = session.get(url, timeout=timeout)
             if r.status_code == 200:
                 return r.content
             if r.status_code == 404:
                 return None
+            if r.status_code in (429, 503):
+                ra = r.headers.get("Retry-After")
+                pause = float(ra) if ra and ra.isdigit() else delay
+                if limiter:
+                    limiter.penalize(pause)
+                time.sleep(pause)
+                delay = min(delay * 2, 300)
+                continue
         except Exception:  # network hiccup -> retry
             pass
-        time.sleep(delay)
-        delay *= 2
+        time.sleep(min(delay, 60))
+        delay = min(delay * 2, 300)
     raise RuntimeError(f"failed to download {url} after {retries} attempts")
 
 
@@ -110,7 +148,8 @@ def trading_days(start: dt.date, end: dt.date):
 
 
 def download_range(symbol: str, start: dt.date, end: dt.date, raw_dir: Path,
-                   sides=("BID", "ASK"), workers: int = 8, progress: bool = True) -> dict:
+                   sides=("BID", "ASK"), workers: int = 2, min_interval: float = 0.5,
+                   progress: bool = True) -> dict:
     """Download daily minute-candle files into raw_dir (idempotent cache)."""
     import requests
 
@@ -123,12 +162,16 @@ def download_range(symbol: str, start: dt.date, end: dt.date, raw_dir: Path,
             if p.exists() or p.with_suffix(".404").exists():
                 continue
             jobs.append((day, side, p))
-    stats = {"requested": len(jobs), "downloaded": 0, "missing": 0}
+    stats = {"requested": len(jobs), "downloaded": 0, "missing": 0, "failed": 0}
+    limiter = RateLimiter(min_interval)
     t0 = time.time()
 
     def work(job):
         day, side, p = job
-        blob = _fetch(session, day_url(symbol, day, side))
+        try:
+            blob = _fetch(session, day_url(symbol, day, side), limiter)
+        except RuntimeError:
+            return "failed"
         p.parent.mkdir(parents=True, exist_ok=True)
         if blob is None:
             p.with_suffix(".404").write_bytes(b"")
@@ -142,7 +185,7 @@ def download_range(symbol: str, start: dt.date, end: dt.date, raw_dir: Path,
         futs = [ex.submit(work, j) for j in jobs]
         for k, f in enumerate(as_completed(futs), 1):
             stats[f.result()] += 1
-            if progress and k % 250 == 0:
+            if progress and k % 100 == 0:
                 print(f"  {k}/{len(jobs)} files ({time.time() - t0:.0f}s)", flush=True)
     return stats
 
@@ -173,11 +216,121 @@ def build_m1(symbol: str, start: dt.date, end: dt.date, raw_dir: Path) -> pd.Dat
     """
     bid = load_side(symbol, start, end, raw_dir, "BID")
     ask = load_side(symbol, start, end, raw_dir, "ASK")
+    return merge_sides(bid, ask)
+
+
+# ---------------------------------------------------------------------------
+# Hourly candles: one file per MONTH (record time = seconds from month start).
+# ~270 requests cover 2016-2026 for both sides, versus ~6,900 for minutes.
+# ---------------------------------------------------------------------------
+def month_url(symbol: str, year: int, month: int, side: str) -> str:
+    return f"{BASE_URL}/{symbol}/{year:04d}/{month - 1:02d}/{side}_candles_hour_1.bi5"
+
+
+def raw_month_path(raw_dir: Path, symbol: str, year: int, month: int, side: str) -> Path:
+    return raw_dir / symbol / "hourly" / f"{year:04d}_{month:02d}_{side}.bi5"
+
+
+def months(start: dt.date, end: dt.date):
+    y, m = start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        yield y, m
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+
+def download_jobs(jobs, workers: int = 1, min_interval: float = 1.0, progress: bool = True) -> dict:
+    """jobs: iterable of (url, path). Idempotent: existing files are skipped."""
+    import requests
+
+    session = requests.Session()
+    session.headers["User-Agent"] = "goldlab-research/1.0"
+    todo = [(u, p) for u, p in jobs if not (p.exists() or p.with_suffix(".404").exists())]
+    stats = {"requested": len(todo), "downloaded": 0, "missing": 0, "failed": 0}
+    limiter = RateLimiter(min_interval)
+    t0 = time.time()
+
+    def work(job):
+        url, p = job
+        try:
+            blob = _fetch(session, url, limiter)
+        except RuntimeError:
+            return "failed"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if blob is None:
+            p.with_suffix(".404").write_bytes(b"")
+            return "missing"
+        tmp = p.with_suffix(".part")
+        tmp.write_bytes(blob)
+        tmp.replace(p)
+        return "downloaded"
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = [ex.submit(work, j) for j in todo]
+        for k, f in enumerate(as_completed(futs), 1):
+            stats[f.result()] += 1
+            if progress and k % 50 == 0:
+                print(f"  {k}/{len(todo)} files ({time.time() - t0:.0f}s)", flush=True)
+    return stats
+
+
+def hourly_jobs(symbol: str, start: dt.date, end: dt.date, raw_dir: Path, sides=("BID", "ASK")):
+    return [(month_url(symbol, y, m, side), raw_month_path(raw_dir, symbol, y, m, side))
+            for y, m in months(start, end) for side in sides]
+
+
+def minute_jobs(symbol: str, start: dt.date, end: dt.date, raw_dir: Path, sides=("BID",)):
+    return [(day_url(symbol, d, side), raw_path(raw_dir, symbol, d, side))
+            for d in trading_days(start, end) for side in sides]
+
+
+def load_hourly_side(symbol: str, start: dt.date, end: dt.date, raw_dir: Path, side: str) -> pd.DataFrame:
+    scale = PRICE_SCALE[symbol]
+    parts = []
+    for y, m in months(start, end):
+        p = raw_month_path(raw_dir, symbol, y, m, side)
+        if p.exists():
+            df = decode_candles(p.read_bytes(), dt.date(y, m, 1), scale)
+            if len(df):
+                parts.append(df)
+    return pd.concat(parts) if parts else _empty()
+
+
+def merge_sides(bid: pd.DataFrame, ask: pd.DataFrame) -> pd.DataFrame:
+    """BID OHLC + ASK open/close -> frame with spread columns (zero-volume rows dropped)."""
     bid = bid[bid["volume"] > 0]
     ask = ask[["open", "close", "volume"]].rename(
         columns={"open": "ask_open", "close": "ask_close", "volume": "ask_volume"})
-    m1 = bid.join(ask, how="left")
-    m1 = m1[~m1.index.duplicated(keep="first")].sort_index()
-    m1["spread_open"] = m1["ask_open"] - m1["open"]
-    m1["spread_close"] = m1["ask_close"] - m1["close"]
-    return m1
+    out = bid.join(ask, how="left")
+    out = out[~out.index.duplicated(keep="first")].sort_index()
+    out["spread_open"] = out["ask_open"] - out["open"]
+    out["spread_close"] = out["ask_close"] - out["close"]
+    return out
+
+
+def build_h1(symbol: str, start: dt.date, end: dt.date, raw_dir: Path) -> pd.DataFrame:
+    return merge_sides(load_hourly_side(symbol, start, end, raw_dir, "BID"),
+                       load_hourly_side(symbol, start, end, raw_dir, "ASK"))
+
+
+def spread_model(h1: pd.DataFrame) -> pd.Series:
+    """Median observed spread by (year, UTC hour) - used for minute bars
+    whose ASK side was not downloaded."""
+    sp = h1["spread_close"].where(h1["spread_close"] > 0)
+    return sp.groupby([h1.index.year, h1.index.hour]).median()
+
+
+def apply_spread_model(m1: pd.DataFrame, model: pd.Series) -> pd.DataFrame:
+    out = m1.copy()
+    key = pd.MultiIndex.from_arrays([out.index.year, out.index.hour])
+    vals = model.reindex(key).to_numpy()
+    # fall back to the same hour in the nearest available year
+    if np.isnan(vals).any():
+        by_hour = model.groupby(level=1).median()
+        fb = by_hour.reindex(out.index.hour).to_numpy()
+        vals = np.where(np.isnan(vals), fb, vals)
+    for c in ("spread_open", "spread_close"):
+        if c not in out:
+            out[c] = np.nan
+        out[c] = out[c].fillna(pd.Series(vals, index=out.index))
+    out["spread_modelled"] = out["ask_open"].isna() if "ask_open" in out else True
+    return out

@@ -26,7 +26,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2016-01-01")
     ap.add_argument("--end", default=None, help="inclusive UTC date; default = yesterday")
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--interval", type=float, default=0.5, help="min seconds between requests")
     ap.add_argument("--skip-download", action="store_true")
     args = ap.parse_args()
     start = dt.date.fromisoformat(args.start)
@@ -35,7 +36,7 @@ def main():
     stats = {}
     if not args.skip_download:
         print(f"Downloading Dukascopy XAUUSD M1 BID+ASK {start} -> {end}")
-        stats = dk.download_range("XAUUSD", start, end, RAW_DIR, workers=args.workers)
+        stats = dk.download_range("XAUUSD", start, end, RAW_DIR, workers=args.workers, min_interval=args.interval)
         print("download stats:", stats, f"{time.time() - t0:.0f}s")
     print("Decoding and merging ...")
     m1 = dk.build_m1("XAUUSD", start, end, RAW_DIR)

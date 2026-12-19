@@ -122,7 +122,7 @@ def test_hourly_month_file_and_spread_model(tmp_path):
     assert filled["spread_modelled"].all()
 
 
-def test_histdata_parser_uses_new_york_local_time(tmp_path):
+def test_histdata_parser_time_conventions(tmp_path):
     import zipfile
     from goldlab.data import histdata as hd
     csv = "20160103 170100;1066.30;1066.31;1064.30;1064.42;0\n20160703 170100;1340.0;1341.0;1339.5;1340.5;0\n"
@@ -130,6 +130,23 @@ def test_histdata_parser_uses_new_york_local_time(tmp_path):
     with zipfile.ZipFile(p, "w") as z:
         z.writestr("DAT_ASCII_XAUUSD_M1_2016.csv", csv)
     df = hd.parse_zip(p)
-    # New York local time: UTC-5 in winter, UTC-4 in summer (verified against Dukascopy)
+    # <= 2018: New York local time (UTC-5 winter, UTC-4 summer) - verified against Dukascopy
     assert list(df.index) == [pd.Timestamp("2016-01-03 22:01", tz="UTC"), pd.Timestamp("2016-07-03 21:01", tz="UTC")]
     assert df["close"].tolist() == [1064.42, 1340.5]
+    # >= 2019: switches on EUROPEAN DST dates (CET - 6h). 2020-03-15 lies between the US
+    # (Mar 8) and EU (Mar 29) switch dates -> still UTC-5 in this convention
+    csv2 = "20200315 170000;1;1;1;1;0\n20200405 170000;1;1;1;1;0\n"
+    p2 = tmp_path / "HISTDATA_ASCII_XAUUSD_M1_2020.zip"
+    with zipfile.ZipFile(p2, "w") as z:
+        z.writestr("DAT_ASCII_XAUUSD_M1_2020.csv", csv2)
+    d2 = hd.parse_zip(p2)
+    assert list(d2.index) == [pd.Timestamp("2020-03-15 22:00", tz="UTC"), pd.Timestamp("2020-04-05 21:00", tz="UTC")]
+
+
+def test_spread_model_uses_nearest_year():
+    idx = pd.MultiIndex.from_tuples([(2024, h) for h in range(24)] + [(2025, h) for h in range(24)])
+    model = pd.Series([0.3] * 24 + [0.6] * 24, index=idx)
+    t = pd.DatetimeIndex([pd.Timestamp("2026-05-05 10:00", tz="UTC"), pd.Timestamp("2024-05-05 10:00", tz="UTC")])
+    m1 = pd.DataFrame({"open": [1.0, 1.0], "close": [1.0, 1.0]}, index=t)
+    out = dk.apply_spread_model(m1, model)
+    assert out["spread_open"].tolist() == [0.6, 0.3]  # 2026 -> nearest observed year 2025

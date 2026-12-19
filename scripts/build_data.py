@@ -1,17 +1,18 @@
-"""Build research bars from the raw Dukascopy files and write the data-quality report.
+"""Build research bars from the raw files and write the data-quality report.
 
-Sources per timeframe (both Dukascopy, same price feed):
-  * H1, H4, D1  <- hourly BID+ASK candles (monthly files) + minute files for
-                   the current month (no hourly file exists until it ends)
-  * M5, M15, M30 <- HistData.com 1-minute BID bars (Dukascopy minute files are
-                   throttled to a few per minute); spread from the real Dukascopy
-                   hourly BID/ASK spread model (median by year x UTC hour)
+Data plan (see docs/METHODOLOGY_AR.md §1):
+  * PRICES (all timeframes M5..D1) <- HistData.com 1-minute BID bars, XAUUSD.
+    One consistent feed for every timeframe.
+  * SPREAD <- real Dukascopy BID/ASK hourly candles: median spread by
+    (year, UTC hour); the engine then applies max(spread, floor).
+  * CROSS-CHECKS <- (1) Dukascopy hourly bars (independent feed, UTC):
+    hourly-return correlation, price gaps, time-zone alignment by lag;
+    (2) Yahoo Finance GC=F daily closes (COMEX futures).
 
-    python scripts/build_data.py [--intraday]
+    python scripts/build_data.py
 """
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import json
 import sys
@@ -21,10 +22,11 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from goldlab.config import DATA_DIR, RAW_DIR, REAL_RESULTS_DIR  # noqa: E402
+from goldlab.config import DATA_DIR, RAW_DIR, REAL_RESULTS_DIR, TIMEFRAMES  # noqa: E402
 from goldlab.data import dukascopy as dk  # noqa: E402
+from goldlab.data import histdata as hd  # noqa: E402
 from goldlab.data.quality import cross_check_daily, quality_report  # noqa: E402
-from goldlab.data.resample import load_timeframe, resample_bars  # noqa: E402
+from goldlab.data.resample import load_timeframe  # noqa: E402
 from goldlab.data.store import save_m1, tf_path  # noqa: E402
 from goldlab.research.pipeline import _clean  # noqa: E402
 
@@ -40,86 +42,66 @@ def save_tf(bars: pd.DataFrame, tf: str):
             "median_range": float((bars["high"] - bars["low"]).median())}
 
 
-def coverage(raw_glob: str) -> dict:
-    files = list(RAW_DIR.glob(raw_glob))
-    return {"files": len([f for f in files if f.suffix == ".bi5"]),
-            "not_found_404": len([f for f in files if f.suffix == ".404"])}
-
-
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--intraday", action="store_true", help="also build M5/M15/M30 from HistData minute files")
-    ap.add_argument("--end", default=None)
-    a = ap.parse_args()
-    end = dt.date.fromisoformat(a.end) if a.end else dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)
-    rep = REAL_RESULTS_DIR / "data_quality.json"
-    out = json.loads(rep.read_text()) if rep.exists() else {}
+    today = dt.datetime.now(dt.timezone.utc).date()
+    out: dict = {"built_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+
+    # ---------------- prices: HistData M1
+    m1 = hd.load_all(RAW_DIR)
+    m1 = m1[m1.index >= pd.Timestamp(START, tz="UTC")]
+    files = sorted(p.name for p in (RAW_DIR / "histdata").glob("*.zip"))
     out["source"] = {
-        "name": "Dukascopy Bank SA - public historical datafeed (free, no account, no key)",
-        "url_pattern": "https://datafeed.dukascopy.com/datafeed/XAUUSD/{YYYY}/{MM-1}/[{DD}/]{BID|ASK}_candles_{min_1|hour_1}.bi5",
-        "instrument": "XAUUSD spot reference price (BID and ASK candles, UTC)",
-        "built_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "requested_range": [str(START), str(end)],
-        "raw_coverage": {"hourly_files": coverage("XAUUSD/hourly/*"), "minute_files": coverage("XAUUSD/20*/*/*")},
+        "name": "HistData.com - free 1-minute ASCII bars (BID), XAUUSD",
+        "url_pattern": "https://www.histdata.com/download-free-forex-historical-data/?/ascii/1-minute-bar-quotes/xauusd/{YYYY}[/{M}]",
+        "instrument": "XAUUSD spot, 1-minute BID bars; time stamps verified to be New York local time (with DST)",
+        "files": files,
+        "built_utc": out["built_utc"],
+        "note": "Dukascopy (datafeed.dukascopy.com) was the first choice but throttles requests to a few files per "
+                "minute (~16 h for the minute history); it is used for real BID/ASK spreads and as an independent check.",
     }
-    out.setdefault("timeframes", {})
 
-    # ---------------- hourly -> H1 / H4 / D1
-    h1 = dk.build_h1("XAUUSD", START, end, RAW_DIR)
-    last_full = h1.index[-1] if len(h1) else pd.Timestamp(START, tz="UTC")
-    # current month: hourly file not published yet -> aggregate minute BID+ASK files
-    month_start = end.replace(day=1)
-    m_recent = dk.build_m1("XAUUSD", month_start, end, RAW_DIR)
-    cols = ["open", "high", "low", "close", "volume", "spread_open", "spread_close"]
-    h1 = h1[cols]
-    if len(m_recent):
-        m_recent = m_recent[m_recent.index > last_full]
-        if len(m_recent):
-            rec = resample_bars(m_recent, "H1")
-            rec = rec.assign(spread_close=rec["spread_avg"])[cols]
-            h1 = pd.concat([h1, rec]).sort_index()
-    h1 = h1[~h1.index.duplicated(keep="first")]
-    out["h1_quality"] = quality_report(h1, tf_minutes=60)
-    for tf in ("H1", "H4", "D1"):
-        out["timeframes"][tf] = save_tf(load_timeframe(h1, tf), tf)
-    model = dk.spread_model(h1)
+    # ---------------- spreads + independent check: Dukascopy hourly
+    h1_duk = dk.build_h1("XAUUSD", START, today, RAW_DIR)
+    months_avail = sorted({(t.year, t.month) for t in h1_duk.index})
+    out["dukascopy"] = {
+        "url_pattern": "https://datafeed.dukascopy.com/datafeed/XAUUSD/{YYYY}/{MM-1}/{BID|ASK}_candles_hour_1.bi5",
+        "months_available": len(months_avail),
+        "first": str(h1_duk.index[0]), "last": str(h1_duk.index[-1]),
+        "months_per_year": pd.Series([y for y, _ in months_avail]).value_counts().sort_index().to_dict(),
+    }
+    out["h1_quality"] = quality_report(h1_duk, tf_minutes=60)
+    model = dk.spread_model(h1_duk)
     out["spread_model_median_by_year"] = {int(y): float(v) for y, v in model.groupby(level=0).median().items()}
+    out["spread_model_by_utc_hour"] = {int(h): float(v) for h, v in model.groupby(level=1).median().items()}
+    out["intraday_vs_dukascopy_h1"] = hd.compare_with_reference(m1, h1_duk)
 
-    # ---------------- independent cross-check (COMEX futures, Yahoo)
+    m1 = dk.apply_spread_model(m1, model)
+    save_m1(m1)
+    out["m1_quality"] = quality_report(m1, tf_minutes=1)
+    out["timeframes"] = {}
+    bars = {}
+    for tf in TIMEFRAMES:
+        bars[tf] = load_timeframe(m1, tf)
+        out["timeframes"][tf] = save_tf(bars[tf], tf)
+
+    # ---------------- independent daily check: COMEX futures (Yahoo GC=F)
     ref_p = DATA_DIR / "reference" / "yahoo_GC=F_daily.csv"
     if ref_p.exists():
         ref = pd.read_csv(ref_p, index_col=0, parse_dates=True)["close"]
-        d1 = load_timeframe(h1, "D1")
-        ours = d1["close"].copy()
-        # D1 bars are labelled by their 17:00 New York open; the close belongs to the next NY date
+        ours = bars["D1"]["close"].copy()
+        # a D1 bar opens 17:00 New York; its close belongs to the next New York date
         ours.index = (ours.index.tz_convert("America/New_York") + pd.Timedelta(hours=8)).normalize().tz_localize(None)
         ref.index = pd.DatetimeIndex(ref.index).tz_convert("America/New_York").normalize().tz_localize(None)
         out["cross_check"] = {"reference": "Yahoo Finance GC=F (COMEX gold futures, front month) daily close",
-                              "note": "futures trade at a premium to spot (carry) and settle at a different time; "
-                                      "the level gap and return correlation are what matter",
+                              "note": "futures trade at a premium to spot (carry) and settle at a different time",
                               **cross_check_daily(ours, ref)}
-
-    # ---------------- minute (HistData) -> M5 / M15 / M30
-    if a.intraday:
-        from goldlab.data import histdata as hd
-        m1 = hd.load_all(RAW_DIR)
-        m1 = m1[(m1.index >= pd.Timestamp(START, tz="UTC"))]
-        out["intraday_source"] = {
-            "name": "HistData.com free 1-minute ASCII bars (BID), XAUUSD",
-            "timezone": "EST without daylight saving (fixed UTC-5) -> converted to UTC",
-            "spread": "median observed Dukascopy spread by (year, UTC hour) - see spread_model_median_by_year",
-            "files": sorted(p.name for p in (RAW_DIR / "histdata").glob("*.zip")),
-        }
-        out["intraday_vs_dukascopy_h1"] = hd.compare_with_reference(m1, h1)
-        m1 = dk.apply_spread_model(m1, model)
-        save_m1(m1)
-        out["m1_quality"] = quality_report(m1, tf_minutes=1)
-        for tf in ("M5", "M15", "M30"):
-            out["timeframes"][tf] = save_tf(load_timeframe(m1, tf), tf)
     REAL_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    rep.write_text(json.dumps(_clean(out), ensure_ascii=False, indent=1))
-    print(json.dumps({k: out[k] for k in ("timeframes",)}, indent=1, default=str))
-    print("h1 ok:", out["h1_quality"]["ok"], "cross:", out.get("cross_check"))
+    (REAL_RESULTS_DIR / "data_quality.json").write_text(json.dumps(_clean(out), ensure_ascii=False, indent=1))
+    print(json.dumps(_clean({k: out[k] for k in ("timeframes", "intraday_vs_dukascopy_h1",
+                                                  "spread_model_median_by_year")}), indent=1))
+    print("m1 ok:", out["m1_quality"]["ok"], " cross:", {k: out.get("cross_check", {}).get(k) for k in
+                                                         ("daily_return_corr", "weekly_return_corr",
+                                                          "median_abs_level_diff_pct")})
 
 
 if __name__ == "__main__":

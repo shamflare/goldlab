@@ -320,14 +320,20 @@ def spread_model(h1: pd.DataFrame) -> pd.Series:
 
 
 def apply_spread_model(m1: pd.DataFrame, model: pd.Series) -> pd.DataFrame:
+    """Fill missing spreads with the observed median for (year, UTC hour).
+
+    A year without observations uses the NEAREST observed year (spreads
+    trend with the gold price, so an all-years median would understate
+    recent costs); a missing hour uses the year's median.
+    """
     out = m1.copy()
-    key = pd.MultiIndex.from_arrays([out.index.year, out.index.hour])
-    vals = model.reindex(key).to_numpy()
-    # fall back to the same hour in the nearest available year
-    if np.isnan(vals).any():
-        by_hour = model.groupby(level=1).median()
-        fb = by_hour.reindex(out.index.hour).to_numpy()
-        vals = np.where(np.isnan(vals), fb, vals)
+    tab = model.unstack(level=1)  # years x hours
+    years = range(min(int(out.index.year.min()), int(tab.index.min())),
+                  max(int(out.index.year.max()), int(tab.index.max())) + 1)
+    tab = tab.reindex(index=list(years), columns=range(24))
+    tab = tab.T.fillna(tab.median(axis=1)).T  # missing hour -> that year's median
+    tab = tab.ffill().bfill()                   # missing year -> nearest year
+    vals = tab.to_numpy()[out.index.year.to_numpy() - tab.index[0], out.index.hour.to_numpy()]
     for c in ("spread_open", "spread_close"):
         if c not in out:
             out[c] = np.nan

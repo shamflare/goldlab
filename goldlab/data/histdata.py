@@ -2,11 +2,14 @@
 
 * One zip per year (per month for the current year), BID prices.
 * Time stamps: HistData documents "EST without daylight saving" (fixed UTC-5),
-  but for XAUUSD the data follow New York LOCAL time WITH daylight saving:
-  against Dukascopy UTC bars the hourly-return correlation peaks at a 1-hour
-  lag in summer under the documented rule, and at lag 0 when the stamps are
-  treated as America/New_York. We therefore localise to America/New_York and
-  re-verify the alignment in every data build (compare_with_reference).
+  which does NOT match the XAUUSD files. Measured against Dukascopy UTC bars
+  (hourly-return correlation over consecutive common hours, and share of
+  identical hourly closes), two conventions are used:
+    - files <= 2018: New York local time with US DST         (corr 0.996-0.998)
+    - files >= 2019: UTC-5 / UTC-4 switching on the EUROPEAN DST dates,
+      i.e. Central European time minus 6 h                   (corr >= 0.9997,
+      99.6-100 % identical closes -> same underlying feed as Dukascopy)
+  The alignment is re-verified in every build (compare_with_reference).
 * Line format: "YYYYMMDD HHMMSS;open;high;low;close;volume".
 The free download is a plain form POST that the website itself performs.
 """
@@ -24,6 +27,21 @@ import pandas as pd
 BASE = "https://www.histdata.com"
 PAGE = BASE + "/download-free-forex-historical-data/?/ascii/1-minute-bar-quotes/{pair}/{period}"
 SOURCE_TZ = "America/New_York"
+
+
+def convention_for_year(year: int) -> str:
+    return "new_york" if year <= 2018 else "cet_minus_6h"
+
+
+def to_utc(naive: pd.DatetimeIndex, convention: str) -> pd.DatetimeIndex:
+    """Convert HistData naive stamps to UTC (ambiguous/nonexistent -> NaT)."""
+    if convention == "new_york":
+        t = naive.tz_localize(SOURCE_TZ, ambiguous="NaT", nonexistent="NaT")
+    elif convention == "cet_minus_6h":
+        t = (naive + pd.Timedelta(hours=6)).tz_localize("Europe/Berlin", ambiguous="NaT", nonexistent="NaT")
+    else:
+        raise ValueError(convention)
+    return t.tz_convert("UTC")
 
 
 def zip_path(raw_dir: Path, pair: str, year: int, month: int | None = None) -> Path:
@@ -81,11 +99,10 @@ def parse_zip(path: Path) -> pd.DataFrame:
                      names=["ts", "open", "high", "low", "close", "volume"],
                      dtype={"ts": str, "open": float, "high": float, "low": float, "close": float, "volume": float})
     t = pd.DatetimeIndex(pd.to_datetime(df["ts"], format="%Y%m%d %H%M%S"))
-    # the repeated hour at the autumn DST change is ambiguous -> dropped (<= 1 h/yr)
-    t = t.tz_localize(SOURCE_TZ, ambiguous="NaT", nonexistent="NaT")
-    df.index = pd.DatetimeIndex(t, name="time")
+    year = int(re.search(r"_M1_(\d{4})", path.name).group(1))
+    # ambiguous stamps at a DST change are dropped (at most 1 h per year, mostly weekend)
+    df.index = pd.DatetimeIndex(to_utc(t, convention_for_year(year)), name="time")
     df = df[df.index.notna()].drop(columns=["ts"])
-    df.index = df.index.tz_convert("UTC")
     df["volume"] = 1.0  # HistData volume is always 0; every row is a real quote minute
     return df
 
@@ -105,29 +122,38 @@ def compare_with_reference(m1: pd.DataFrame, h1_ref: pd.DataFrame) -> dict:
     from goldlab.data.resample import resample_bars
 
     h = resample_bars(m1, "H1")
-    j = h[["open", "high", "low", "close"]].join(h1_ref[["open", "high", "low", "close"]], rsuffix="_ref",
-                                                how="inner")
+    j = h[["close"]].join(h1_ref[["close"]], rsuffix="_ref", how="inner")
     if j.empty:
         return {"overlap_hours": 0}
     d = (j["close"] - j["close_ref"]).abs()
-    rel = d / j["close_ref"]
-    ra = np.log(j["close"]).diff()
-    rb = np.log(j["close_ref"]).diff()
-    ok = ra.notna() & rb.notna()
+
+    def ret_corr(frame, lag_hours=0):
+        """Correlation of 1-hour returns measured only over consecutive hours
+        present in BOTH sources (gaps would otherwise distort it)."""
+        a = h["close"].copy()
+        if lag_hours:
+            a.index = a.index + pd.Timedelta(hours=lag_hours)
+        jj = a.to_frame("a").join(h1_ref[["close"]], how="inner")
+        jj = jj[jj.index.isin(frame.index)]
+        t = jj.index.asi8
+        cons = np.r_[False, np.diff(t) == 3_600_000_000_000]
+        ra = np.log(jj["a"]).diff()[cons]
+        rb = np.log(jj["close"]).diff()[cons]
+        return float(ra.corr(rb)) if cons.sum() > 30 else float("nan")
+
     return {
         "overlap_hours": int(len(j)),
         "first": str(j.index[0]), "last": str(j.index[-1]),
         "median_abs_close_diff_usd": float(d.median()),
         "p99_abs_close_diff_usd": float(d.quantile(0.99)),
-        "median_rel_close_diff_pct": float(rel.median() * 100),
-        "hourly_return_corr": float(np.corrcoef(ra[ok], rb[ok])[0, 1]),
+        "share_hours_identical_close": float((d < 0.01).mean()),
         "share_hours_close_within_0.5usd": float((d <= 0.5).mean()),
+        "hourly_return_corr": ret_corr(j),
         # a time-zone error would move the best correlation away from lag 0
-        "return_corr_by_lag_hours": {str(k): float(pd.Series(np.log(h["close"]).diff()).shift(k)
-                                                   .reindex(h1_ref.index).corr(np.log(h1_ref["close"]).diff()))
-                                     for k in (-1, 0, 1)},
-        "hourly_return_corr_by_year": {int(y): float(g["a"].corr(g["b"])) for y, g in
-                                       pd.DataFrame({"a": ra, "b": rb})[ok].groupby(j.index[ok].year)},
+        "return_corr_by_lag_hours": {str(k): ret_corr(j, k) for k in (-1, 0, 1)},
+        "by_year": {int(y): {"hours": int(len(g)), "return_corr": ret_corr(g),
+                             "identical_close": float(((g["close"] - g["close_ref"]).abs() < 0.01).mean()),
+                             "convention": convention_for_year(int(y))}
+                    for y, g in j.groupby(j.index.year)},
         "hours_only_in_dukascopy": int(len(h1_ref.index.difference(h.index))),
-        "hours_only_in_histdata": int(len(h.index.difference(h1_ref.index))),
     }

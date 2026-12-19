@@ -62,14 +62,14 @@ def page_overview():
         no_real_results()
         return
     src = (dq or {}).get("source", {})
-    q = (dq or {}).get("m1_quality", {})
+    q = (dq or {}).get("m1_quality") or (dq or {}).get("h1_quality") or {}
     rc = meta["config"]["research"]
     st.subheader("البيانات والمنهجية")
     cards([
         ("مصدر البيانات", "Dukascopy", "BID + ASK دقيقة واحدة، UTC"),
         ("بداية البيانات", (q.get("start") or "—")[:10], None),
         ("نهاية البيانات", (q.get("end") or "—")[:10], None),
-        ("عدد شموع الدقيقة", fmt(q.get("rows"), 0), None),
+        ("عدد الشموع (المصدر)", fmt(q.get("rows"), 0), "دقيقة" if (dq or {}).get("m1_quality") else "ساعة"),
         ("فترة التطوير", f"{rc['data_start'][:4]} → {int(rc['dev_end'][:4]) - 1}", "Walk-Forward"),
         ("الاختبار النهائي", f"{rc['dev_end'][:10]} →", "لم يُستخدم في الاختيار"),
     ])
@@ -350,11 +350,20 @@ def page_data():
     if not dq:
         no_real_results()
         return
-    src, q = dq["source"], dq["m1_quality"]
+    src = dq["source"]
     st.markdown(f"**المصدر:** {src['name']}  \n**النمط:** `{src['url_pattern']}`  \n**الأداة:** {src['instrument']}  \n"
-                f"**وقت التنزيل:** {src.get('downloaded_utc')}")
+                f"**وقت البناء:** {src.get('built_utc') or src.get('downloaded_utc')}")
+    rc = src.get("raw_coverage")
+    if rc:
+        st.caption(f"ملفات ساعية: {rc['hourly_files']['files']} (غير موجودة: {rc['hourly_files']['not_found_404']}) — "
+                   f"ملفات دقيقة: {rc['minute_files']['files']} (غير موجودة: {rc['minute_files']['not_found_404']})")
+    options = [(k, n) for k, n in (("h1_quality", "H1 — من الشموع الساعية (H1/H4/D1)"),
+                                   ("m1_quality", "M1 — من شموع الدقيقة (M5/M15/M30)")) if dq.get(k)]
+    key = st.radio("مجموعة البيانات", options, format_func=lambda x: x[1], horizontal=True)[0]
+    q = dq[key]
     cards([
-        ("عدد الشموع M1", fmt(q.get("rows"), 0), None), ("تكرار في الطوابع", fmt(q.get("duplicate_timestamps"), 0), None),
+        ("عدد الشموع", fmt(q.get("rows"), 0), f"{(q.get('start') or '')[:10]} → {(q.get('end') or '')[:10]}"),
+        ("تكرار في الطوابع", fmt(q.get("duplicate_timestamps"), 0), None),
         ("قيم مفقودة", fmt(q.get("nan_values"), 0), None), ("OHLC غير متسقة", fmt(q.get("ohlc_inconsistent"), 0), None),
         ("قفزات شاذة", fmt(q.get("return_spikes"), 0), "z > 12 (MAD)"),
         ("فجوات غير متوقعة > 60د", fmt(q.get("gaps_unexpected_over_60min"), 0), None),
@@ -375,9 +384,25 @@ def page_data():
     with st.expander("أكبر الحركات والفجوات"):
         st.dataframe(pd.DataFrame(q.get("largest_moves", [])), hide_index=True)
         st.dataframe(pd.DataFrame(q.get("largest_unexpected_gaps", [])), hide_index=True)
-    if dq.get("cross_check"):
-        st.subheader("مقارنة مع مصدر مستقل")
-        st.json(dq["cross_check"])
+    cc = dq.get("cross_check")
+    if cc:
+        st.subheader("مقارنة يومية مع مصدر مستقل (عقود COMEX الآجلة)")
+        cards([("أيام مشتركة", fmt(cc.get("overlap_days"), 0)),
+               ("ارتباط العوائد اليومية", fmt(cc.get("daily_return_corr"), 4)),
+               ("ارتباط العوائد الأسبوعية", fmt(cc.get("weekly_return_corr"), 4)),
+               ("وسيط فارق المستوى", fmt(cc.get("median_abs_level_diff_pct"), 3, "%"), "العقد الآجل أغلى (تكلفة الحمل)")])
+    iv = dq.get("intraday_vs_dukascopy_h1")
+    if iv and iv.get("overlap_hours"):
+        st.subheader("مقارنة الساعات: HistData (للفريمات اللحظية) مقابل Dukascopy")
+        lag = iv.get("return_corr_by_lag_hours", {})
+        cards([("ساعات مشتركة", fmt(iv["overlap_hours"], 0)),
+               ("ارتباط العوائد الساعية", fmt(iv.get("hourly_return_corr"), 3)),
+               ("وسيط فرق الإغلاق", fmt(iv.get("median_abs_close_diff_usd"), 2, money=True)),
+               ("ساعات ضمن 0.5$", fmt((iv.get("share_hours_close_within_0.5usd") or 0) * 100, 1, "%")),
+               ("الارتباط بإزاحة −1/0/+1 ساعة", " / ".join(fmt(lag.get(k), 2) for k in ("-1", "0", "1")),
+                "القمة عند 0 = التوقيت صحيح")])
+        st.caption("وُجد أن توقيت HistData لذهب XAUUSD يتبع توقيت نيويورك المحلي مع التوقيت الصيفي (خلافاً لتوثيقه)، "
+                   "وتم تصحيحه والتحقق منه بهذا الاختبار.")
     st.subheader("الفريمات المبنية")
     st.dataframe(pd.DataFrame(dq["timeframes"]).T)
 

@@ -3,8 +3,9 @@
 Sources per timeframe (both Dukascopy, same price feed):
   * H1, H4, D1  <- hourly BID+ASK candles (monthly files) + minute files for
                    the current month (no hourly file exists until it ends)
-  * M5, M15, M30 <- minute BID candles; spread from the real hourly BID/ASK
-                   spread model (median by year x UTC hour)
+  * M5, M15, M30 <- HistData.com 1-minute BID bars (Dukascopy minute files are
+                   throttled to a few per minute); spread from the real Dukascopy
+                   hourly BID/ASK spread model (median by year x UTC hour)
 
     python scripts/build_data.py [--intraday]
 """
@@ -47,7 +48,7 @@ def coverage(raw_glob: str) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--intraday", action="store_true", help="also build M5/M15/M30 from minute files")
+    ap.add_argument("--intraday", action="store_true", help="also build M5/M15/M30 from HistData minute files")
     ap.add_argument("--end", default=None)
     a = ap.parse_args()
     end = dt.date.fromisoformat(a.end) if a.end else dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)
@@ -98,13 +99,21 @@ def main():
                                       "the level gap and return correlation are what matter",
                               **cross_check_daily(ours, ref)}
 
-    # ---------------- minute -> M5 / M15 / M30
+    # ---------------- minute (HistData) -> M5 / M15 / M30
     if a.intraday:
-        m1 = dk.build_m1("XAUUSD", START, end, RAW_DIR)
+        from goldlab.data import histdata as hd
+        m1 = hd.load_all(RAW_DIR)
+        m1 = m1[(m1.index >= pd.Timestamp(START, tz="UTC"))]
+        out["intraday_source"] = {
+            "name": "HistData.com free 1-minute ASCII bars (BID), XAUUSD",
+            "timezone": "EST without daylight saving (fixed UTC-5) -> converted to UTC",
+            "spread": "median observed Dukascopy spread by (year, UTC hour) - see spread_model_median_by_year",
+            "files": sorted(p.name for p in (RAW_DIR / "histdata").glob("*.zip")),
+        }
+        out["intraday_vs_dukascopy_h1"] = hd.compare_with_reference(m1, h1)
         m1 = dk.apply_spread_model(m1, model)
         save_m1(m1)
         out["m1_quality"] = quality_report(m1, tf_minutes=1)
-        out["m1_spread_modelled_ratio"] = float(m1["spread_modelled"].mean())
         for tf in ("M5", "M15", "M30"):
             out["timeframes"][tf] = save_tf(load_timeframe(m1, tf), tf)
     REAL_RESULTS_DIR.mkdir(parents=True, exist_ok=True)

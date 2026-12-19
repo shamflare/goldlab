@@ -120,3 +120,16 @@ def test_hourly_month_file_and_spread_model(tmp_path):
     filled = dk.apply_spread_model(m1, model)
     np.testing.assert_allclose(filled["spread_open"], 0.3, atol=1e-9)
     assert filled["spread_modelled"].all()
+
+
+def test_histdata_parser_uses_new_york_local_time(tmp_path):
+    import zipfile
+    from goldlab.data import histdata as hd
+    csv = "20160103 170100;1066.30;1066.31;1064.30;1064.42;0\n20160703 170100;1340.0;1341.0;1339.5;1340.5;0\n"
+    p = tmp_path / "HISTDATA_ASCII_XAUUSD_M1_2016.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("DAT_ASCII_XAUUSD_M1_2016.csv", csv)
+    df = hd.parse_zip(p)
+    # New York local time: UTC-5 in winter, UTC-4 in summer (verified against Dukascopy)
+    assert list(df.index) == [pd.Timestamp("2016-01-03 22:01", tz="UTC"), pd.Timestamp("2016-07-03 21:01", tz="UTC")]
+    assert df["close"].tolist() == [1064.42, 1340.5]

@@ -5,6 +5,8 @@ Data plan (see docs/METHODOLOGY_AR.md §1):
     One consistent feed for every timeframe.
   * SPREAD <- real Dukascopy BID/ASK hourly candles: median spread by
     (year, UTC hour); the engine then applies max(spread, floor).
+  * PATCH <- hours missing in HistData (mostly Mar-Jul 2023) are filled from
+    Dukascopy: minute files where downloaded (M5..M30) and hourly bars (H1..D1).
   * CROSS-CHECKS <- (1) Dukascopy hourly bars (independent feed, UTC):
     hourly-return correlation, price gaps, time-zone alignment by lag;
     (2) Yahoo Finance GC=F daily closes (COMEX futures).
@@ -26,7 +28,7 @@ from goldlab.config import DATA_DIR, RAW_DIR, REAL_RESULTS_DIR, TIMEFRAMES  # no
 from goldlab.data import dukascopy as dk  # noqa: E402
 from goldlab.data import histdata as hd  # noqa: E402
 from goldlab.data.quality import cross_check_daily, quality_report  # noqa: E402
-from goldlab.data.resample import load_timeframe  # noqa: E402
+from goldlab.data.resample import load_timeframe, resample_bars  # noqa: E402
 from goldlab.data.store import save_m1, tf_path  # noqa: E402
 from goldlab.research.pipeline import _clean  # noqa: E402
 
@@ -75,13 +77,47 @@ def main():
     out["spread_model_by_utc_hour"] = {int(h): float(v) for h, v in model.groupby(level=1).median().items()}
     out["intraday_vs_dukascopy_h1"] = hd.compare_with_reference(m1, h1_duk)
 
+    # ---------------- patch hours HistData lacks (same feed as Dukascopy since 2019)
+    h_hd = resample_bars(m1, "H1")
+    missing = h1_duk.index.difference(h_hd.index)
+    miss_s = pd.Series(1, index=missing)
+    out["patch"] = {
+        "missing_hours_in_histdata": int(len(missing)),
+        "by_year": {int(k): int(v) for k, v in miss_s.groupby(missing.year).sum().items()},
+        "days_missing_hours": {str(k.date()): int(v) for k, v in miss_s.groupby(missing.normalize()).sum().items()},
+    }
+    # minute level: Dukascopy BID minute files downloaded for those days (if present)
+    patch_parts = []
+    for d in out["patch"]["days_missing_hours"]:
+        day = dt.date.fromisoformat(d)
+        p = dk.raw_path(RAW_DIR, "XAUUSD", day, "BID")
+        if p.exists():
+            x = dk.decode_candles(p.read_bytes(), day, dk.PRICE_SCALE["XAUUSD"])
+            patch_parts.append(x[x["volume"] > 0])
+    if patch_parts:
+        dm = pd.concat(patch_parts)
+        dm = dm[dm.index.floor("h").isin(missing)]  # only hours HistData does not have
+        m1 = pd.concat([m1, dm[["open", "high", "low", "close", "volume"]]]).sort_index()
+        m1 = m1[~m1.index.duplicated(keep="first")]
+        out["patch"]["minutes_added_from_dukascopy"] = int(len(dm))
+        out["patch"]["hours_patched_at_minute_level"] = int(dm.index.floor("h").nunique())
     m1 = dk.apply_spread_model(m1, model)
     save_m1(m1)
     out["m1_quality"] = quality_report(m1, tf_minutes=1)
+    # hour level: any hour still missing is taken from the Dukascopy hourly bar
+    h1 = resample_bars(m1, "H1")
+    still = h1_duk.index.difference(h1.index)
+    add = h1_duk.loc[still, ["open", "high", "low", "close", "volume", "spread_open", "spread_close"]]
+    add = add.assign(spread_avg=add["spread_close"], spread_max=add["spread_close"], n_minutes=60)
+    h1 = pd.concat([h1, add[h1.columns]]).sort_index()
+    out["patch"]["hours_patched_from_dukascopy_hourly"] = int(len(still))
+    h1_src = h1.rename(columns={"spread_avg": "spread_close"})[
+        ["open", "high", "low", "close", "volume", "spread_open", "spread_close"]]
     out["timeframes"] = {}
     bars = {}
     for tf in TIMEFRAMES:
-        bars[tf] = load_timeframe(m1, tf)
+        src = m1 if tf in ("M5", "M15", "M30") else h1_src
+        bars[tf] = load_timeframe(src, tf)
         out["timeframes"][tf] = save_tf(bars[tf], tf)
 
     # ---------------- independent daily check: COMEX futures (Yahoo GC=F)

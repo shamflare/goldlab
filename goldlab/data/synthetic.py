@@ -42,7 +42,7 @@ def generate_m1(start: str = "2020-01-01", end: str = "2023-01-01", s0: float = 
     season[(hour >= 21) | (hour < 1)] = 0.6
     season /= np.sqrt(np.mean(season ** 2))
     # volatility regime: slowly varying log-vol AR(1) per day
-    days = (idx.asi8 // (86_400 * 10**9))
+    days = (idx.as_unit("ns").asi8 // (86_400 * 10**9))
     _, day_id = np.unique(days, return_inverse=True)
     nd = day_id.max() + 1
     lv = np.zeros(nd)

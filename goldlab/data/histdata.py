@@ -135,7 +135,7 @@ def compare_with_reference(m1: pd.DataFrame, h1_ref: pd.DataFrame) -> dict:
             a.index = a.index + pd.Timedelta(hours=lag_hours)
         jj = a.to_frame("a").join(h1_ref[["close"]], how="inner")
         jj = jj[jj.index.isin(frame.index)]
-        t = jj.index.asi8
+        t = jj.index.as_unit("ns").asi8
         cons = np.r_[False, np.diff(t) == 3_600_000_000_000]
         ra = np.log(jj["a"]).diff()[cons]
         rb = np.log(jj["close"]).diff()[cons]

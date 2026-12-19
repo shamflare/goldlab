@@ -226,5 +226,5 @@ def _tf_minutes(bars: pd.DataFrame) -> int:
     tf = bars.attrs.get("tf")
     if tf:
         return TF_MINUTES[tf]
-    d = np.diff(bars.index.asi8[:2000]) / 6e10
+    d = np.diff(bars.index.as_unit("ns").asi8[:2000]) / 6e10
     return int(np.median(d)) if len(d) else 60

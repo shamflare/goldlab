@@ -75,13 +75,21 @@ def test_quality_report_flags_problems():
     assert quality_report(m1)["ok"]
     bad = m1.copy()
     bad.iloc[10, bad.columns.get_loc("high")] = bad.iloc[10]["low"] - 1  # high < low
-    bad.iloc[20, bad.columns.get_loc("close")] *= 1.2  # spike
+    bad.iloc[20, bad.columns.get_loc("close")] *= 1.2  # bad tick: +20% then back
+    bad.iloc[20, bad.columns.get_loc("high")] = bad.iloc[20]["close"]
     bad = pd.concat([bad, bad.iloc[[5]]]).sort_index()  # duplicate
     rep = quality_report(bad)
     assert not rep["ok"]
     assert rep["duplicate_timestamps"] == 1
     assert rep["ohlc_inconsistent"] >= 1
     assert rep["return_spikes"] >= 1
+
+
+def test_quality_gaps_are_resolution_safe():
+    idx = pd.DatetimeIndex(["2024-01-08 10:00", "2024-01-08 10:01", "2024-01-08 13:01"], tz="UTC").as_unit("us")
+    df = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0}, index=idx)
+    rep = quality_report(df)
+    assert rep["gaps_total"] == 1 and rep["largest_unexpected_gaps"][0]["minutes"] == pytest.approx(180)
 
 
 def test_cross_check_daily():

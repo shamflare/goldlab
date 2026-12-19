@@ -13,7 +13,7 @@
 | المكوّن | الموقع | الوصف |
 |---|---|---|
 | محرك الاختبار | `goldlab/engine/backtest.py` | محرك شمعة-بشمعة مُسرَّع بـ numba: القرار عند الإغلاق والتنفيذ عند افتتاح الشمعة التالية، وقف/هدف داخل الشمعة (الوقف أولاً عند الالتباس)، سبريد BID/ASK، عمولة، انزلاق، تبييت (×3 الأربعاء)، حد أدنى للوت وخطوته، هامش وإغلاق قسري، صفقة واحدة فقط في كل وقت |
-| البيانات | `goldlab/data/` | منزّل بيانات Dukascopy المجانية (BID+ASK)، بناء الفريمات بتوقيت خادم MT5 (نيويورك+7)، فحص الجودة، مولّد بيانات اصطناعية معزول |
+| البيانات | `goldlab/data/` | أسعار HistData (دقيقة واحدة) + سبريد وتحقق من Dukascopy (BID/ASK)، تصحيح توقيت HistData المُتحقَّق منه، بناء الفريمات بتوقيت خادم MT5 (نيويورك+7)، فحص الجودة، مولّد بيانات اصطناعية معزول |
 | المؤشرات | `goldlab/indicators.py` | EMA, SMA, ATR, RSI, Bollinger, MACD, ADX, Donchian — كلها سببية (لا تنظر للمستقبل) |
 | الاستراتيجيات | `goldlab/strategies/` | 10 استراتيجيات بشبكات إعدادات صغيرة |
 | التحقق | `goldlab/validation/` | Walk-Forward، فترة نهائية محجوزة، مونت كارلو، اختبارات ضغط، Deflated Sharpe Ratio |
@@ -34,12 +34,12 @@ MACD · ADX Trend Following · London Session Breakout · New York Session Break
 ```bash
 pip install -r requirements.txt
 
-# 1) البيانات الحقيقية (Dukascopy، مجانية، تحميل مهذّب مع احترام حدود المعدل، يُستأنف تلقائياً)
-python scripts/fetch_dukascopy.py --what hourly              # H1/H4/D1 (≈264 ملفاً)
-python scripts/fetch_dukascopy.py --what minute_ask_recent   # الشهر الجاري
-python scripts/fetch_dukascopy.py --what minute              # M5/M15/M30 (≈3,400 ملف، ساعات)
-python scripts/fetch_reference.py                            # مصدر مستقل للمقارنة (Yahoo GC=F)
-python scripts/build_data.py [--intraday]                    # بناء الفريمات + تقرير الجودة
+# 1) البيانات الحقيقية (مصادر مجانية، تحميل مهذّب يُستأنف تلقائياً)
+python scripts/fetch_histdata.py                             # أسعار دقيقة واحدة 2016→الآن (≈22 ملفاً)
+python scripts/fetch_dukascopy.py --what hourly              # BID/ASK ساعي: السبريد الحقيقي + تحقق مستقل
+python scripts/fetch_reference.py                            # تحقق يومي مستقل (COMEX GC=F)
+python scripts/build_data.py                                 # بناء الفريمات + تقرير الجودة + سجل الساعات الناقصة
+python scripts/fetch_patch_days.py && python scripts/build_data.py   # (اختياري) سد الساعات الناقصة بدقائق Dukascopy
 
 # 2) البحث
 python scripts/run_research.py --source real [--tfs H1 H4 D1]

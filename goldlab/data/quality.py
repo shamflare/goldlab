@@ -7,7 +7,7 @@ import pandas as pd
 from goldlab.data.resample import to_server_time
 
 
-def quality_report(df: pd.DataFrame, tf_minutes: int = 1, spike_sigma: float = 12.0,
+def quality_report(df: pd.DataFrame, tf_minutes: int = 1, spike_threshold_pct: float = 0.5,
                    max_reasonable_spread: float = 5.0) -> dict:
     """Return a JSON-serialisable dict describing the quality of `df`.
 
@@ -31,14 +31,18 @@ def quality_report(df: pd.DataFrame, tf_minutes: int = 1, spike_sigma: float = 1
     bad_ohlc = (l > np.minimum(o, c) + 1e-9) | (h < np.maximum(o, c) - 1e-9) | (l > h + 1e-9)
     rep["ohlc_inconsistent"] = int(bad_ohlc.sum())
 
-    # --- returns / spikes (robust z-score on log returns) ---
+    # --- returns / bad ticks ---
     lr = np.diff(np.log(c))
-    med = np.median(lr)
-    mad = np.median(np.abs(lr - med)) * 1.4826 or 1e-12
-    z = np.abs(lr - med) / mad
-    spikes = np.where(z > spike_sigma)[0]
-    rep["return_spikes"] = int(spikes.size)
     rep["max_abs_return_pct"] = float(np.max(np.abs(lr)) * 100)
+    rep["moves_over_1pct"] = int((np.abs(lr) > 0.01).sum())
+    # bad-tick signature: a large move that is (mostly) reversed on the next bar
+    thr = spike_threshold_pct / 100.0
+    big = np.abs(lr[:-1]) > thr
+    reverts = (lr[:-1] * lr[1:] < 0) & (np.abs(lr[1:]) >= 0.8 * np.abs(lr[:-1]))
+    spikes = np.where(big & reverts)[0]
+    rep["return_spikes"] = int(spikes.size)
+    rep["return_spike_definition"] = f"|move| > {spike_threshold_pct}% reversed >= 80% on the next bar"
+    rep["return_spike_examples"] = [str(idx[i + 1]) for i in spikes[:10]]
     top = np.argsort(-np.abs(lr))[:10]
     rep["largest_moves"] = [
         {"time": str(idx[i + 1]), "return_pct": round(float(lr[i] * 100), 3),
@@ -46,7 +50,7 @@ def quality_report(df: pd.DataFrame, tf_minutes: int = 1, spike_sigma: float = 1
         for i in top
     ]
     # --- gaps (exclude weekend and daily maintenance break) ---
-    dt_min = np.diff(idx.asi8) / 6e10
+    dt_min = np.diff(idx.as_unit("ns").asi8) / 6e10  # resolution-safe (pandas 3 may use us)
     st = to_server_time(idx)
     gap_mask = dt_min > tf_minutes * 1.5
     gaps = pd.DataFrame({

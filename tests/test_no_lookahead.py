@@ -19,7 +19,7 @@ def _same(a: Signals, b: Signals, k: int) -> bool:
     for name in ("entry_long", "entry_short", "exit_long", "exit_short"):
         if not np.array_equal(getattr(a, name)[:k], getattr(b, name)[:k]):
             return False
-    for name in ("stop_dist", "tp_dist"):
+    for name in ("stop_dist", "tp_dist", "trail_dist"):
         x, y = getattr(a, name)[:k], getattr(b, name)[:k]
         if not np.allclose(x, y, equal_nan=True, rtol=1e-9, atol=1e-9):
             return False

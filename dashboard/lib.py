@@ -21,6 +21,15 @@ RESULTS = ROOT / "results"
 # used, results whose meta.json says synthetic_data=true get a loud banner.
 REAL = Path(os.environ.get("GOLDLAB_REAL_DIR", RESULTS / "real"))
 SYNTH = RESULTS / "synthetic"
+# data-quality report and engine validation are produced once (round 1)
+REAL_R1 = RESULTS / "real"
+SYNTH_R1 = RESULTS / "synthetic"
+# research rounds shown in the sidebar: (real results, random-price results, label)
+ROUNDS = {
+    "r2": (RESULTS / "real_equiti", RESULTS / "synthetic_equiti",
+           "الجولة 2 — تكاليف Equiti المنشورة + 4 استراتيجيات جديدة"),
+    "r1": (RESULTS / "real", RESULTS / "synthetic", "الجولة 1 — تكاليف تقديرية متحفظة"),
+}
 
 # ---- validated reference palette (dataviz skill) --------------------------
 LIGHT = dict(surface="#ffffff", ink="#191919", ink2="#666666", grid="#e7e7e7", axis="#c2c2c2",
@@ -163,6 +172,28 @@ def run_dir(base: Path, sid: str, tf: str) -> Path:
     return base / "runs" / f"{sid}__{tf}"
 
 
+def near_misses(base: Path, mode: str) -> list[dict]:
+    """Pairs that pass every development check except the multiple-testing one (DSR)."""
+    out = []
+    runs = base / "runs"
+    if not runs.exists():
+        return out
+    for d in sorted(runs.iterdir()):
+        s = load_json(str(d / "summary.json"))
+        if not s:
+            continue
+        m = s["modes"][mode]
+        bad = [k for k, v in m["verdict"]["checks"].items() if not v]
+        if bad == ["deflated_sharpe"]:
+            h = m.get("holdout") or {}
+            out.append({"strategy": s["strategy"], "name_ar": s["name_ar"], "timeframe": s["timeframe"],
+                        "oos_net_pct": m["oos"].get("net_profit_pct"), "oos_pf": m["oos"].get("profit_factor"),
+                        "oos_max_dd_pct": m["oos"].get("max_drawdown_pct"), "trades": m["oos"].get("trades"),
+                        "dsr": m.get("deflated_sharpe"), "hold_net_pct": h.get("net_profit_pct"),
+                        "holdout_pass": m["verdict"].get("holdout_pass"), "final_params": m.get("final_params")})
+    return out
+
+
 def load_summary(base: Path, sid: str, tf: str):
     return load_json(str(run_dir(base, sid, tf) / "summary.json"))
 
@@ -285,7 +316,9 @@ def monthly_table(monthly: dict) -> pd.DataFrame | None:
 
 SHORT_AR = {"donchian": "دونشيان", "failed_breakout": "اختراق فاشل", "ema_cross": "تقاطع EMA",
             "rsi_mr": "RSI ارتداد", "bollinger": "بولينجر", "atr_breakout": "اختراق ATR", "macd": "MACD",
-            "adx_trend": "ADX اتجاه", "london_breakout": "جلسة لندن", "ny_breakout": "جلسة نيويورك"}
+            "adx_trend": "ADX اتجاه", "london_breakout": "جلسة لندن", "ny_breakout": "جلسة نيويورك",
+            "ts_momentum": "زخم زمني", "donchian_trail": "دونشيان + وقف متحرك",
+            "trend_pullback": "تراجع ضمن اتجاه", "squeeze_breakout": "انضغاط ثم اختراق"}
 
 PLOT_CFG = {"displayModeBar": False, "responsive": True}
 

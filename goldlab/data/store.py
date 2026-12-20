@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from goldlab.config import PROCESSED_DIR, SYNTHETIC_DATA_DIR
@@ -49,3 +50,15 @@ def load_bars(tf: str, synthetic: bool = False) -> pd.DataFrame:
     df = pd.read_parquet(tf_path(tf, synthetic))
     df.attrs[SYNTHETIC_FLAG] = synthetic
     return df
+
+
+def spread_reference(synthetic: bool = False) -> tuple:
+    """Median hourly spread of each calendar year (H1 bars) -> ((year, median), ...).
+
+    Normaliser for CostModel.spread_mode="typical_profile" (same for every
+    timeframe, so wide rollover-hour fills on D1/H4 stay wide)."""
+    h = load_bars("H1", synthetic)
+    if "spread_open" not in h:
+        return ()
+    s = h["spread_open"].groupby(h.index.year).median()
+    return tuple((int(y), float(v)) for y, v in s.items() if np.isfinite(v) and v > 0)

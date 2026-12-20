@@ -1,0 +1,195 @@
+{
+ "generated_utc": "2026-12-20T17:06:28+00:00",
+ "synthetic_data": false,
+ "config": {
+  "instrument": {
+   "symbol": "XAUUSD",
+   "contract_size": 100.0,
+   "min_lot": 0.01,
+   "lot_step": 0.01,
+   "max_lot": 50.0,
+   "digits": 2
+  },
+  "costs": {
+   "spread_floor": 0.0,
+   "spread_multiplier": 1.0,
+   "commission_per_lot_side": 0.0,
+   "slippage_market": 0.05,
+   "slippage_stop": 0.15,
+   "swap_long_annual_pct": -6.075,
+   "swap_short_annual_pct": 2.397,
+   "swap_multiplier": 1.0,
+   "use_data_spread": true,
+   "spread_mode": "typical_profile",
+   "typical_spread": 0.28,
+   "typical_reference": [
+    [
+     2016,
+     0.3100000000001728
+    ],
+    [
+     2017,
+     0.24250000000017735
+    ],
+    [
+     2018,
+     0.2400000000000091
+    ],
+    [
+     2019,
+     0.2940000000000964
+    ],
+    [
+     2020,
+     0.3969999999999345
+    ],
+    [
+     2021,
+     0.35400000000004184
+    ],
+    [
+     2022,
+     0.35799999999994725
+    ],
+    [
+     2023,
+     0.3300000000001546
+    ],
+    [
+     2024,
+     0.3769999999999527
+    ],
+    [
+     2025,
+     0.5855000000001382
+    ],
+    [
+     2026,
+     0.6299999999991996
+    ]
+   ],
+   "profile": "equiti_sc_standard"
+  },
+  "account": {
+   "initial_balance": 500.0,
+   "leverage": 500.0,
+   "stop_out_level": 0.5,
+   "risk_per_trade": 0.01,
+   "max_risk_per_trade": 0.03,
+   "fractional_lots": false
+  },
+  "research": {
+   "data_start": "2016-01-01",
+   "dev_end": "2025-01-01",
+   "is_years": 3,
+   "oos_years": 1,
+   "first_oos_year": 2019,
+   "min_is_trades": 20,
+   "mc_simulations": 3000,
+   "mc_seed": 20260101,
+   "ruin_drawdown": 0.5,
+   "timeframes": [
+    "M5",
+    "M15",
+    "M30",
+    "H1",
+    "H4",
+    "D1"
+   ]
+  },
+  "criteria": {
+   "min_oos_trades": 60,
+   "min_profit_factor": 1.15,
+   "max_drawdown": 0.3,
+   "max_risk_of_ruin": 0.05,
+   "min_positive_year_ratio": 0.5,
+   "stress_must_be_profitable": true,
+   "min_deflated_sharpe": 0.95
+  }
+ },
+ "stress_months": [
+  "2026-02",
+  "2026-01",
+  "2026-03",
+  "2020-03",
+  "2025-10",
+  "2026-11"
+ ],
+ "jobs": 68,
+ "completed": 68,
+ "errors": {},
+ "runtime_sec": 25.2,
+ "broker": {
+  "id": "equiti_sc_standard",
+  "name_ar": "Equiti سيشل - الحساب القياسي (تكاليف منشورة)",
+  "name_en": "Equiti (Seychelles) - Standard account, published costs",
+  "entity": "Equiti Brokerage (Seychelles) Limited",
+  "account_type": "Standard (commission-free, spread only)",
+  "leverage": 500.0,
+  "published": {
+   "xauusd_typical_spread_usd": 0.28,
+   "xauusd_commission": "commission free (pricing table); Standard account: $0 commission",
+   "xauusd_contract_size_oz": 100,
+   "xauusd_min_max_lot": "0.01 - 100",
+   "xauusd_fixed_margin_pct": 0.2,
+   "xauusd_fixed_leverage": "1:500",
+   "xauusd_swap_long_points": -67.766,
+   "xauusd_swap_short_points": 26.734,
+   "swap_latest_update": "26/10/2026",
+   "swap_formula": "Lots x Contract Size x Long/Short Swap x Point Size",
+   "triple_swap": "Wednesday night (MT5 charges 3x)",
+   "trading_hours_gmt": "Sun 22:00-24:00; Mon-Thu 00:00-20:59, 22:00-24:00; Fri 00:00-20:57",
+   "accounts_sc": {
+    "Classic": "average spreads 1.6 pips (FX), $0 commission, no minimum deposit",
+    "Standard": "average spreads 1.4 pips (FX), $0 commission, $30 minimum deposit",
+    "Premier": "spreads from 0.0 pips, $3.5 per lot per side commission, deposits from $100",
+    "max_leverage": "1:2000 (account level)"
+   },
+   "swap_reference_price": 4015.831,
+   "swap_reference_date": "2026-10-26"
+  },
+  "sources": [
+   {
+    "url": "https://www.equiti.com/sc-en/products/commodities/",
+    "what": "XAUUSD typical spread 0.28, commission free, 100 oz, 0.01-100 lots, margin 0.20% (1:500), hours"
+   },
+   {
+    "url": "https://www.equiti.com/sc-en/financing-fees/",
+    "what": "XAUUSD swap long -67.766 / short 26.734 (latest update 26/10/2026), formula, triple swap"
+   },
+   {
+    "url": "https://www.equiti.com/sc-en/accounts/",
+    "what": "account types Classic / Standard / Premier, commissions, deposits, leverage"
+   }
+  ],
+  "retrieved": "2026-12-20",
+  "notes_ar": [
+   "موقع equiti.com يحجب القراءة الآلية بتحدٍّ لمكافحة الروبوتات، ولم نتجاوزه. الأرقام مأخوذة من نصوص صفحات Equiti نفسها كما فهرستها محركات البحث، وتطابقت عبر عدة عمليات بحث مستقلة.",
+   "السبريد المنشور 0.28 «نموذجي»: حافظنا على شكله الحقيقي عبر ساعات اليوم (يتسع عند التبييت الليلي) وضبطنا وسيطه ليساوي 0.28.",
+   "التبييت المنشور بالنقاط حُوِّل إلى نسبة سنوية بسعر الذهب يوم نشره (26/10/2026): شراء -6.07% وبيع +2.40% سنوياً.",
+   "الانزلاق لا ينشره أي وسيط: أبقينا افتراضات الجولة 1.",
+   "حساب Premier: عمولته 3.5$ لكل لوت لكل جهة منشورة، لكن سبريد الذهب فيه غير منشور، فلم نختبره."
+  ]
+ },
+ "research_round": 2,
+ "strategies_by_round": {
+  "1": [
+   "donchian",
+   "failed_breakout",
+   "ema_cross",
+   "rsi_mr",
+   "bollinger",
+   "atr_breakout",
+   "macd",
+   "adx_trend",
+   "london_breakout",
+   "ny_breakout"
+  ],
+  "2": [
+   "ts_momentum",
+   "donchian_trail",
+   "trend_pullback",
+   "squeeze_breakout"
+  ]
+ }
+}

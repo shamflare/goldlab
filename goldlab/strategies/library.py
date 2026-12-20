@@ -228,3 +228,97 @@ def _tf_minutes(bars: pd.DataFrame) -> int:
         return TF_MINUTES[tf]
     d = np.diff(bars.index.as_unit("ns").asi8[:2000]) / 6e10
     return int(np.median(d)) if len(d) else 60
+
+
+# =====================================================================
+# Round 2 (designed after round 1, BEFORE running them): fewer, longer
+# trades so that costs are a smaller share of each trade. Exits are mostly
+# trailing stops (chandelier) or slow signals instead of tight targets.
+# =====================================================================
+def _bars_per_day(bars: pd.DataFrame) -> int:
+    """Approximate bars per trading day (gold trades ~23 h a day)."""
+    return max(1, int(round(23 * 60 / _tf_minutes(bars))))
+
+
+# ------------------------------------------------ 11. Time-series momentum
+def ts_momentum(bars, lookback_days=90, atr_mult=4.0, side="both", atr_n=20):
+    """Be long while the return over the last `lookback_days` is positive,
+    short while it is negative (classic time-series momentum). Exit when the
+    sign flips; wide ATR protective stop. After a stop the position is
+    re-opened at the next bar if the momentum sign still holds."""
+    _, h, l, c = _arrays(bars)
+    n = int(lookback_days * _bars_per_day(bars))
+    mom = np.full(len(c), np.nan)
+    if n < len(c):
+        mom[n:] = c[n:] / c[:-n] - 1.0
+    with np.errstate(invalid="ignore"):
+        up = mom > 0
+        dn = mom < 0
+    atr = ind.atr(h, l, c, atr_n)
+    return _finish(up, dn, ~up, ~dn, atr_mult * atr, side=side)
+
+
+# ------------------------------------- 12. Donchian trend with trailing stop
+def donchian_trail(bars, entry_n=55, trail_mult=3.0, trend="none", side="both", atr_n=20):
+    """Turtle-style breakout of the previous `entry_n`-bar high/low, optional
+    EMA(200) direction filter, exit ONLY by a chandelier trailing stop of
+    `trail_mult` x ATR (or by an opposite breakout)."""
+    _, h, l, c = _arrays(bars)
+    up, lo = ind.donchian(h, l, entry_n)
+    atr = ind.atr(h, l, c, atr_n)
+    el = ind.cross_above(c, up)
+    es = ind.cross_below(c, lo)
+    if trend == "ema200":
+        e = ind.ema(c, 200)
+        with np.errstate(invalid="ignore"):
+            el &= c > e
+            es &= c < e
+    z = np.zeros(len(c), bool)
+    sig = _finish(el, es, z, z, trail_mult * atr, side=side)
+    sig.trail_dist = trail_mult * atr
+    return sig
+
+
+# ------------------------------------------------ 13. Pullback in a trend
+def trend_pullback(bars, rsi_lo=10, atr_mult=2.5, side="both", rsi_n=2, max_bars=10, atr_n=14):
+    """Buy a short-term dip (RSI(2) falls below `rsi_lo`) only inside an
+    established up-trend (close > SMA200 and SMA50 > SMA200); mirror for
+    shorts. Exit when RSI(2) recovers above 70 (below 30 for shorts), after
+    `max_bars`, or at the ATR stop."""
+    _, h, l, c = _arrays(bars)
+    s50, s200 = ind.sma(c, 50), ind.sma(c, 200)
+    r = ind.rsi(c, rsi_n)
+    with np.errstate(invalid="ignore"):
+        up_trend = (c > s200) & (s50 > s200)
+        dn_trend = (c < s200) & (s50 < s200)
+        el = up_trend & ind.cross_below(r, rsi_lo)
+        es = dn_trend & ind.cross_above(r, 100 - rsi_lo)
+        xl = r > 70
+        xs = r < 30
+    atr = ind.atr(h, l, c, atr_n)
+    return _finish(el, es, xl, xs, atr_mult * atr, side=side, max_bars=max_bars)
+
+
+# --------------------------------------- 14. Volatility squeeze breakout
+def squeeze_breakout(bars, lookback=120, trail_mult=3.0, side="both", n=20, k=2.0, recent=10,
+                     atr_n=14):
+    """Bollinger bandwidth at (or within 5% of) its lowest level of the last
+    `lookback` bars marks a volatility squeeze; a close outside the bands
+    within `recent` bars of a squeeze is entered in the breakout direction.
+    Exit by chandelier trailing stop (`trail_mult` x ATR)."""
+    _, h, l, c = _arrays(bars)
+    lo, mid, up = ind.bollinger(c, n, k)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        bw = (up - lo) / mid
+    bw_s = pd.Series(bw)
+    bw_min = bw_s.rolling(lookback, min_periods=lookback).min().to_numpy()
+    with np.errstate(invalid="ignore"):
+        sq = bw <= bw_min * 1.05
+    sq_recent = pd.Series(sq.astype(float)).rolling(recent, min_periods=1).max().to_numpy() > 0
+    el = sq_recent & ind.cross_above(c, up)
+    es = sq_recent & ind.cross_below(c, lo)
+    atr = ind.atr(h, l, c, atr_n)
+    z = np.zeros(len(c), bool)
+    sig = _finish(el, es, z, z, trail_mult * atr, side=side)
+    sig.trail_dist = trail_mult * atr
+    return sig

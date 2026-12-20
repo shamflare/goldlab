@@ -9,6 +9,10 @@ Execution model (designed to make look-ahead impossible):
   * Protective stop-loss / take-profit are checked intrabar on bar high/low.
     If both could have been hit inside the same bar the STOP is assumed to
     be hit first (pessimistic). A gap through the stop fills at the open.
+  * Optional trailing stop (chandelier): at the close of each bar the stop
+    is moved to (highest high since entry - trail) for longs / (lowest low
+    since entry + trail) for shorts, only ever tightening, effective from the
+    next bar. Uses bars <= t only.
   * One position at a time. No pyramiding, no grid, no averaging down, no
     martingale: size = fixed fraction of current equity / stop distance and
     never depends on previous wins/losses.
@@ -40,6 +44,7 @@ class Signals:
     stop_dist: np.ndarray  # protective stop distance in USD (price units); NaN/<=0 -> no entry
     tp_dist: np.ndarray | None = None  # take-profit distance; NaN -> none
     max_bars: int = 0  # time exit after N bars (0 = disabled)
+    trail_dist: np.ndarray | None = None  # trailing-stop distance decided at each close; NaN -> none
 
     def __post_init__(self):
         n = len(self.entry_long)
@@ -48,10 +53,15 @@ class Signals:
                 raise ValueError(f"{name} length mismatch")
         if self.tp_dist is None:
             self.tp_dist = np.full(n, np.nan)
+        if self.trail_dist is None:
+            self.trail_dist = np.full(n, np.nan)
+        elif len(self.trail_dist) != n:
+            raise ValueError("trail_dist length mismatch")
 
     def slice(self, a: int, b: int) -> "Signals":
         return Signals(self.entry_long[a:b], self.entry_short[a:b], self.exit_long[a:b],
-                       self.exit_short[a:b], self.stop_dist[a:b], self.tp_dist[a:b], self.max_bars)
+                       self.exit_short[a:b], self.stop_dist[a:b], self.tp_dist[a:b], self.max_bars,
+                       self.trail_dist[a:b])
 
     def delayed(self, k: int = 1) -> "Signals":
         """Execution delay stress: every decision acted upon k bars later."""
@@ -62,12 +72,13 @@ class Signals:
             return out
         return Signals(sh(self.entry_long, False), sh(self.entry_short, False),
                        sh(self.exit_long, False), sh(self.exit_short, False),
-                       sh(self.stop_dist, np.nan), sh(self.tp_dist, np.nan), self.max_bars)
+                       sh(self.stop_dist, np.nan), sh(self.tp_dist, np.nan), self.max_bars,
+                       sh(self.trail_dist, np.nan))
 
 
 @njit(cache=True)
 def _simulate(o, h, l, c, sp_open, sp_avg, roll_mult,
-              el, es, xl, xs, stop_d, tp_d, max_bars,
+              el, es, xl, xs, stop_d, tp_d, max_bars, trail_d,
               init_bal, risk_frac, max_risk_frac, fractional,
               cs, min_lot, lot_step, max_lot,
               comm_side, slip_mkt, slip_stop, swap_long_daily, swap_short_daily,
@@ -113,6 +124,7 @@ def _simulate(o, h, l, c, sp_open, sp_avg, roll_mult,
     risk_amt = 0.0
     eq_at_entry = 0.0
     bars_held = 0
+    ext = 0.0  # most favourable price since entry (trailing stop anchor)
     pend_entry = 0
     pend_exit = False
     pend_reason = EXIT_SIGNAL
@@ -229,6 +241,7 @@ def _simulate(o, h, l, c, sp_open, sp_avg, roll_mult,
                     slip_acc = sz * cs * slip_mkt
                     risk_amt = sd * sz * cs
                     bars_held = 0
+                    ext = o[i]
                 else:
                     skipped += 1
         pend_entry = 0
@@ -299,6 +312,17 @@ def _simulate(o, h, l, c, sp_open, sp_avg, roll_mult,
             worst = 0.0
         eq_close[i] = balance + unreal
         eq_low[i] = balance + min(worst, unreal)
+        # trailing stop: decided at this close, effective from the next bar
+        if pos > 0:
+            if h[i] > ext:
+                ext = h[i]
+            if trail_d[i] > 0.0 and ext - trail_d[i] > sl:
+                sl = ext - trail_d[i]
+        elif pos < 0:
+            if l[i] < ext:
+                ext = l[i]
+            if trail_d[i] > 0.0 and ext + trail_d[i] < sl:
+                sl = ext + trail_d[i]
         if balance <= 0.0:
             halted = True
         pos_arr[i] = pos
@@ -379,9 +403,42 @@ class BacktestResult:
         return float(self.equity["equity"].iloc[-1]) if len(self.equity) else self.initial_balance
 
 
+def _year_reference(index: pd.DatetimeIndex, costs: CostModel, so: np.ndarray) -> np.ndarray:
+    """Typical (median) spread of each bar's calendar year used as normaliser."""
+    years = np.asarray(index.year)
+    ref = {int(y): float(v) for y, v in costs.typical_reference}
+    if not ref:  # fall back to the bars themselves
+        s = pd.Series(so).groupby(years).median()
+        ref = {int(y): float(v) for y, v in s.items() if np.isfinite(v) and v > 0}
+    if not ref:
+        return np.full(len(years), np.nan)
+    keys = np.array(sorted(ref))
+    out = np.empty(len(years))
+    for y in np.unique(years):
+        k = keys[np.argmin(np.abs(keys - y))]  # nearest year if missing
+        out[years == y] = ref[int(k)]
+    return out
+
+
 def effective_spreads(bars: pd.DataFrame, costs: CostModel):
     n = len(bars)
     floor = costs.spread_floor
+    if costs.spread_mode == "typical_profile":
+        typ = costs.typical_spread
+        if costs.use_data_spread and "spread_open" in bars.columns:
+            so = bars["spread_open"].to_numpy(dtype=float)
+            sa = bars["spread_avg"].to_numpy(dtype=float) if "spread_avg" in bars else so
+            ref = _year_reference(bars.index, costs, so)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                ro = np.where(np.isfinite(so) & (ref > 0), so / ref, 1.0)
+                ra = np.where(np.isfinite(sa) & (ref > 0), sa / ref, 1.0)
+            so, sa = typ * ro, typ * ra
+        else:
+            so = np.full(n, typ)
+            sa = np.full(n, typ)
+        return so * costs.spread_multiplier, sa * costs.spread_multiplier
+    if costs.spread_mode != "data_floor":
+        raise ValueError(f"unknown spread_mode {costs.spread_mode!r}")
     if costs.use_data_spread and "spread_open" in bars.columns:
         so = bars["spread_open"].to_numpy(dtype=float)
         sa = bars["spread_avg"].to_numpy(dtype=float) if "spread_avg" in bars else so
@@ -414,6 +471,18 @@ class PreparedBars:
         self.costs = costs
 
 
+def swap_daily_rate(annual_pct: float, multiplier: float = 1.0) -> float:
+    """Nightly swap as a fraction of notional (annual % / 360, MT5 style).
+
+    A stress multiplier > 1 makes swap WORSE: charges are multiplied, credits
+    (positive swap, e.g. short gold at some brokers) are divided by it.
+    """
+    rate = annual_pct / 100.0 / 360.0
+    if rate < 0 or multiplier <= 0:
+        return rate * multiplier
+    return rate / multiplier
+
+
 def simulate_arrays(pb: PreparedBars, signals: Signals, a: int, b: int, costs: CostModel,
                     account: AccountConfig, instrument: InstrumentSpec, initial_balance: float):
     """Run the kernel on bars [a, b) - returns the raw kernel tuple."""
@@ -422,8 +491,10 @@ def simulate_arrays(pb: PreparedBars, signals: Signals, a: int, b: int, costs: C
     sd = np.ascontiguousarray(np.where(np.isfinite(sd), sd, -1.0))
     td = np.asarray(signals.tp_dist[a:b], dtype=np.float64)
     td = np.ascontiguousarray(np.where(np.isfinite(td), td, -1.0))
-    swap_l = costs.swap_long_annual_pct / 100.0 / 360.0 * costs.swap_multiplier
-    swap_s = costs.swap_short_annual_pct / 100.0 / 360.0 * costs.swap_multiplier
+    swap_l = swap_daily_rate(costs.swap_long_annual_pct, costs.swap_multiplier)
+    swap_s = swap_daily_rate(costs.swap_short_annual_pct, costs.swap_multiplier)
+    tr = np.asarray(signals.trail_dist[a:b], dtype=np.float64)
+    tr = np.ascontiguousarray(np.where(np.isfinite(tr), tr, -1.0))
     if costs is pb.costs:
         so, sa = pb.so[a:b], pb.sa[a:b]
     else:  # spread multiplier relative to the prepared cost model
@@ -432,7 +503,7 @@ def simulate_arrays(pb: PreparedBars, signals: Signals, a: int, b: int, costs: C
     return _simulate(
         pb.o[a:b], pb.h[a:b], pb.l[a:b], pb.c[a:b], np.ascontiguousarray(so), np.ascontiguousarray(sa),
         pb.roll[a:b], bo(signals.entry_long), bo(signals.entry_short), bo(signals.exit_long),
-        bo(signals.exit_short), sd, td, int(signals.max_bars),
+        bo(signals.exit_short), sd, td, int(signals.max_bars), tr,
         float(initial_balance), account.risk_per_trade, account.max_risk_per_trade,
         bool(account.fractional_lots), instrument.contract_size, instrument.min_lot,
         instrument.lot_step, instrument.max_lot, costs.commission_per_lot_side,

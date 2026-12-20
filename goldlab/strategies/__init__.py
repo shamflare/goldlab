@@ -21,6 +21,7 @@ class StrategySpec:
     timeframes: tuple = ALL_TF
     description_ar: str = ""
     family: str = "trend"
+    round: int = 1  # research round in which the strategy was introduced
 
     def combos(self) -> list[dict]:
         keys = list(self.grid)
@@ -94,6 +95,36 @@ _reg(StrategySpec(
     timeframes=INTRADAY_TF,
     description_ar="نطاق الافتتاح من 08:00 بتوقيت نيويورك (60 أو 120 دقيقة)، الدخول مع أول إغلاق خارجه حتى 12:00، والخروج الإجباري 16:00 نيويورك.",
     family="session",
+))
+
+# ---------------------------------------------------------------- round 2
+# Designed after round 1 (costs ate most of the edge of short trades) and
+# fixed BEFORE being run: fewer, longer trades on H1/H4/D1.
+LONG_TF = ("H1", "H4", "D1")
+
+_reg(StrategySpec(
+    "ts_momentum", "Time-Series Momentum", "زخم السلسلة الزمنية", lib.ts_momentum,
+    {"lookback_days": [30, 90, 180], "atr_mult": [3.0, 5.0], "side": ["both", "long"]},
+    timeframes=LONG_TF, round=2,
+    description_ar="شراء ما دام عائد آخر N يوماً موجباً وبيع ما دام سالباً، والخروج عند انقلاب الإشارة، مع وقف حماية واسع بمضاعف ATR.",
+))
+_reg(StrategySpec(
+    "donchian_trail", "Donchian Trend + Trailing Stop", "اختراق دونشيان مع وقف متحرك", lib.donchian_trail,
+    {"entry_n": [55, 100], "trail_mult": [3.0, 4.5], "trend": ["none", "ema200"], "side": ["both", "long"]},
+    timeframes=LONG_TF, round=2,
+    description_ar="اختراق أعلى قمة/أدنى قاع لآخر 55 أو 100 شمعة (مع فلتر EMA200 اختياري)، والخروج فقط بوقف متحرك (Chandelier) يلاحق السعر بمضاعف ATR.",
+))
+_reg(StrategySpec(
+    "trend_pullback", "Pullback in Trend", "شراء التراجع ضمن الاتجاه", lib.trend_pullback,
+    {"rsi_lo": [5, 10, 20], "atr_mult": [2.0, 3.0], "side": ["both", "long"]},
+    timeframes=LONG_TF, round=2, family="mean_reversion",
+    description_ar="داخل اتجاه صاعد مؤكد (السعر فوق SMA200 وSMA50 فوق SMA200) نشتري عند هبوط RSI(2) تحت مستوى منخفض، ونخرج عند تعافيه فوق 70 أو بعد 10 شموع أو عند الوقف.",
+))
+_reg(StrategySpec(
+    "squeeze_breakout", "Volatility Squeeze Breakout", "اختراق بعد انضغاط التذبذب", lib.squeeze_breakout,
+    {"lookback": [60, 120, 250], "trail_mult": [2.5, 4.0], "side": ["both", "long"]},
+    timeframes=LONG_TF, round=2,
+    description_ar="عندما يضيق عرض بولينجر إلى أدنى مستوياته في آخر N شمعة (انضغاط)، ندخل مع أول إغلاق خارج النطاق، ونخرج بوقف متحرك بمضاعف ATR.",
 ))
 
 

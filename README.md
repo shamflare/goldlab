@@ -5,8 +5,9 @@
 
 > ⚠️ أداة بحثية فقط. لا يتصل المشروع بأي حساب تداول ولا ينفّذ أي صفقة حقيقية ولا يستخدم أي خدمة مدفوعة.
 
-- **التقرير النهائي بالعربية:** [`docs/REPORT_AR.md`](docs/REPORT_AR.md) — **الخلاصة: لم تجتز أي من الاستراتيجيات العشر (56 زوجاً) شروط القبول.**
-- **الجداول التفصيلية (مولّدة آلياً من النتائج):** [`docs/RESULTS_AR.md`](docs/RESULTS_AR.md)
+- **التقرير بالعربية:** [`docs/REPORT_AR.md`](docs/REPORT_AR.md) — **الخلاصة: لم تجتز أي استراتيجية شروط القبول**، لا بالتكاليف التقديرية
+  (الجولة 1: 56 زوجاً) ولا بتكاليف الذهب المنشورة لدى Equiti سيشل مع 4 استراتيجيات جديدة (الجولة 2: 68 زوجاً).
+- **الجداول التفصيلية (مولّدة آلياً من النتائج):** [`docs/RESULTS_AR.md`](docs/RESULTS_AR.md) (الجولة 1) و[`docs/RESULTS_EQUITI_AR.md`](docs/RESULTS_EQUITI_AR.md) (الجولة 2)
 - **المنهجية والافتراضات:** [`docs/METHODOLOGY_AR.md`](docs/METHODOLOGY_AR.md)
 
 ## ما الذي يحتويه المشروع
@@ -16,19 +17,22 @@
 | محرك الاختبار | `goldlab/engine/backtest.py` | محرك شمعة-بشمعة مُسرَّع بـ numba: القرار عند الإغلاق والتنفيذ عند افتتاح الشمعة التالية، وقف/هدف داخل الشمعة (الوقف أولاً عند الالتباس)، سبريد BID/ASK، عمولة، انزلاق، تبييت (×3 الأربعاء)، حد أدنى للوت وخطوته، هامش وإغلاق قسري، صفقة واحدة فقط في كل وقت |
 | البيانات | `goldlab/data/` | أسعار HistData (دقيقة واحدة) + سبريد وتحقق من Dukascopy (BID/ASK)، تصحيح توقيت HistData المُتحقَّق منه، بناء الفريمات بتوقيت خادم MT5 (نيويورك+7)، فحص الجودة، مولّد بيانات اصطناعية معزول |
 | المؤشرات | `goldlab/indicators.py` | EMA, SMA, ATR, RSI, Bollinger, MACD, ADX, Donchian — كلها سببية (لا تنظر للمستقبل) |
-| الاستراتيجيات | `goldlab/strategies/` | 10 استراتيجيات بشبكات إعدادات صغيرة |
+| الاستراتيجيات | `goldlab/strategies/` | 10 استراتيجيات (الجولة 1) + 4 أطول نفَساً (الجولة 2) بشبكات إعدادات صغيرة |
+| ملفات تكاليف الوسطاء | `goldlab/brokers.py` | تقدير المختبر (الجولة 1) وتكاليف Equiti سيشل المنشورة مع مصادرها وطريقة تحويلها |
 | التحقق | `goldlab/validation/` | Walk-Forward، فترة نهائية محجوزة، مونت كارلو، اختبارات ضغط، Deflated Sharpe Ratio |
 | خط البحث | `goldlab/research/` | تشغيل البروتوكول الكامل لكل (استراتيجية × فريم) بالتوازي |
 | لوحة التحكم | `dashboard/` | لوحة Streamlit عربية متجاوبة مع الجوال |
 | الاختبارات | `tests/` | اختبارات وحدات للحسابات ومنع النظر للمستقبل وتسرب البيانات |
-| النتائج | `results/real/` و`results/synthetic/` | النتائج الحقيقية والاصطناعية في مجلدين منفصلين تماماً |
+| النتائج | `results/real*/` و`results/synthetic*/` | النتائج الحقيقية والاصطناعية في مجلدات منفصلة تماماً (`_equiti` = الجولة 2) |
 
-## الاستراتيجيات العشر
+## الاستراتيجيات
 
-Donchian Breakout · Failed Breakout · EMA Crossover · RSI Mean Reversion · Bollinger Bands · ATR Breakout ·
+**الجولة 1:** Donchian Breakout · Failed Breakout · EMA Crossover · RSI Mean Reversion · Bollinger Bands · ATR Breakout ·
 MACD · ADX Trend Following · London Session Breakout · New York Session Breakout
+— على M5, M15, M30, H1, H4, D1 (استراتيجيتا الجلسات على الفريمات اللحظية فقط).
 
-الفريمات: M5, M15, M30, H1, H4, D1 (استراتيجيتا الجلسات على الفريمات اللحظية فقط).
+**الجولة 2 (صفقات أقل وأطول، على H1, H4, D1):** Time-Series Momentum · Donchian Trend + Trailing Stop ·
+Pullback in Trend · Volatility Squeeze Breakout. أُضيف للمحرك وقف متحرك (Chandelier) يُحدَّث عند الإغلاق فقط.
 
 ## التشغيل
 
@@ -43,7 +47,11 @@ python scripts/build_data.py                                 # بناء الفر
 python scripts/fetch_patch_days.py && python scripts/build_data.py   # (اختياري) سد الساعات الناقصة بدقائق Dukascopy
 
 # 2) البحث
-python scripts/run_research.py --source real [--tfs H1 H4 D1]
+python scripts/run_research.py --source real [--tfs H1 H4 D1]                 # الجولة 1: تكاليف تقديرية
+python scripts/run_research.py --source real --broker equiti_sc_standard     # الجولة 2: تكاليف Equiti المنشورة
+python scripts/run_research.py --source synthetic --broker equiti_sc_standard # فحص الأسعار العشوائية للجولة 2
+python scripts/analyze_rounds.py results/real results/real_equiti results/synthetic_equiti
+python scripts/ensemble_check.py results/real_equiti results/synthetic_equiti
 
 # 3) التحقق من المحرك على بيانات اصطناعية (منفصلة تماماً)
 python scripts/make_synthetic.py

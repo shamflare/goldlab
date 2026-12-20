@@ -62,6 +62,19 @@ class CostModel:
     swap_short_annual_pct: float = -1.5
     swap_multiplier: float = 1.0
     use_data_spread: bool = True
+    # spread_mode:
+    #   "data_floor"      max(observed/modelled spread, spread_floor)  (round 1)
+    #   "typical_profile" a broker's published TYPICAL spread, shaped by the
+    #                     real hour-of-day profile: typical_spread * spread /
+    #                     (median hourly spread of that calendar year). The
+    #                     yearly medians come from H1 data (typical_reference,
+    #                     tuple of (year, median)) so that every timeframe uses
+    #                     the same normaliser (a D1 bar opens at the wide
+    #                     rollover hour and must pay more than "typical").
+    spread_mode: str = "data_floor"
+    typical_spread: float = 0.0
+    typical_reference: tuple = ()
+    profile: str = "lab_estimate"
 
     def scaled(self, spread: float = 1.0, slippage: float = 1.0,
                commission: float = 1.0, swap: float = 1.0) -> "CostModel":

@@ -8,7 +8,10 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from lib import (CHECK_AR, EXIT_AR, MODE_AR, MONTHS_AR, REAL, SCENARIO_AR, SHORT_AR, STATUS_AR, SYNTH, TF_ORDER, show,
+import os
+
+from lib import (CHECK_AR, EXIT_AR, MODE_AR, MONTHS_AR, REAL, REAL_R1, ROUNDS, SCENARIO_AR, SHORT_AR, STATUS_AR, SYNTH,
+                 SYNTH_R1, TF_ORDER, near_misses, show,
                  banner, cards, diverging_heatmap, drawdown_chart, equity_chart, fmt, histogram_chart,
                  inject_css, is_num, load_frame, load_json, load_parquet, load_summary, monthly_table,
                  palette, sign, signed_bar, base_layout)
@@ -16,6 +19,13 @@ from lib import (CHECK_AR, EXIT_AR, MODE_AR, MONTHS_AR, REAL, SCENARIO_AR, SHORT
 st.set_page_config(page_title="GoldLab | مختبر الذهب", page_icon="🥇", layout="wide",
                    initial_sidebar_state="auto")
 inject_css()
+
+# research round (sidebar). GOLDLAB_REAL_DIR (developer override) disables the choice.
+if not os.environ.get("GOLDLAB_REAL_DIR"):
+    _avail = [k for k, (r, _s, _l) in ROUNDS.items() if (r / "leaderboard.parquet").exists()]
+    if _avail:
+        _round = st.sidebar.radio("جولة البحث", _avail, format_func=lambda k: ROUNDS[k][2], key="round")
+        REAL, SYNTH = ROUNDS[_round][0], ROUNDS[_round][1]
 
 
 # ------------------------------------------------------------------ shared
@@ -53,11 +63,11 @@ def p(prefix, mode):
 # ------------------------------------------------------------------ pages
 def page_overview():
     st.title("🥇 GoldLab — مختبر أبحاث تداول الذهب XAUUSD")
-    banner("هذه لوحة <b>بحثية</b>: النتائج تاريخية مبنية على محاكاة مع تكاليف تقديرية، وليست توصية ولا ضماناً "
+    banner("هذه لوحة <b>بحثية</b>: النتائج تاريخية مبنية على محاكاة (بتكاليف تقديرية أو منشورة من الوسيط حسب الجولة)، وليست توصية ولا ضماناً "
            "لأي أداء مستقبلي. لم يُتصل بأي حساب تداول ولم تُنفَّذ أي صفقة حقيقية.", "warn")
     lb = leaderboard(REAL)
     meta = load_json(str(REAL / "meta.json"))
-    dq = load_json(str(REAL / "data_quality.json"))
+    dq = load_json(str(REAL_R1 / "data_quality.json"))
     if lb is None or meta is None:
         no_real_results()
         return
@@ -73,12 +83,37 @@ def page_overview():
         ("فترة التطوير", f"{rc['data_start'][:4]} → {int(rc['dev_end'][:4]) - 1}", "Walk-Forward"),
         ("الاختبار النهائي", f"{rc['dev_end'][:10]} →", "لم يُستخدم في الاختيار"),
     ])
+    broker = meta.get("broker") or {}
+    if broker.get("id", "lab_estimate") != "lab_estimate":
+        cost = meta["config"]["costs"]
+        st.subheader("تكاليف الوسيط المستخدمة")
+        cards([
+            ("الوسيط", "Equiti (سيشل)", broker.get("account_type", "")),
+            ("سبريد الذهب النموذجي", fmt(cost["typical_spread"], 2, money=True), "منشور — يتسع عند التبييت الليلي"),
+            ("العمولة", fmt(cost["commission_per_lot_side"], 2, money=True), "الحساب القياسي بلا عمولة"),
+            ("تبييت الشراء", fmt(cost["swap_long_annual_pct"], 2, "%"), "سنوياً (−67.766 نقطة/لوت/ليلة)", -1),
+            ("تبييت البيع", fmt(cost["swap_short_annual_pct"], 2, "%"), "سنوياً (+26.734 نقطة/لوت/ليلة)", 1),
+            ("الرافعة", f"1:{int(meta['config']['account']['leverage'])}", "منشورة للذهب"),
+        ])
     st.subheader("الخلاصة")
     acc = lb["status"].value_counts()
     frac = lb["frac_status"].value_counts()
     if not acc.get("candidate", 0) and not frac.get("candidate", 0):
-        banner("<b>الحكم: لم تجتز أي استراتيجية شروط القبول.</b> رُفضت الأزواج الـ 56 كلها في فترة التطوير (Walk-Forward 2019–2024) "
-               "في النمطين. التفاصيل والأسباب في التقرير <code>docs/REPORT_AR.md</code>.", "warn")
+        banner(f"<b>الحكم: لم تجتز أي استراتيجية شروط القبول.</b> رُفضت الأزواج الـ {len(lb)} كلها في فترة التطوير "
+               "(Walk-Forward 2019–2024) في النمطين. التفاصيل والأسباب في التقرير <code>docs/REPORT_AR.md</code>.", "warn")
+    nm = near_misses(REAL, "fractional")
+    if nm:
+        nm_s = near_misses(SYNTH, "fractional")
+        banner(f"<b>قريبة من النجاح:</b> {len(nm)} أزواج في نمط تحليل الحافة اجتازت كل الشروط <b>عدا</b> اختبار الحظ (DSR). "
+               f"على الأسعار العشوائية ظهر {len(nm_s)} من هذا النوع أيضاً — لذلك لا تُعد دليلاً على حافة حقيقية.", "info")
+        st.dataframe(pd.DataFrame({
+            "الاستراتيجية": [r["name_ar"] for r in nm], "الفريم": [r["timeframe"] for r in nm],
+            "صافي 2019–2024 %": [round(r["oos_net_pct"], 1) for r in nm],
+            "PF": [round(r["oos_pf"], 2) for r in nm], "أقصى تراجع %": [round(r["oos_max_dd_pct"], 1) for r in nm],
+            "الصفقات": [r["trades"] for r in nm], "DSR": [round(r["dsr"], 3) for r in nm],
+            "النهائي 2025–2026 %": [None if r["hold_net_pct"] is None else round(r["hold_net_pct"], 1) for r in nm],
+            "الإعدادات النهائية": [r["final_params"] for r in nm],
+        }), hide_index=True)
     cards([
         ("أزواج (استراتيجية × فريم)", fmt(len(lb), 0), "مختبرة بالكامل"),
         ("مرشّحة — حساب 500$", fmt(acc.get("candidate", 0), 0), "اجتازت التطوير والاختبار النهائي",
@@ -351,7 +386,7 @@ def page_stress():
 
 def page_data():
     st.title("🧾 جودة البيانات")
-    dq = load_json(str(REAL / "data_quality.json"))
+    dq = load_json(str(REAL_R1 / "data_quality.json"))
     if not dq:
         no_real_results()
         return
@@ -427,11 +462,7 @@ def page_assumptions():
 
 **العقد:** {ins['contract_size']:.0f} أونصة للوت، أدنى حجم {ins['min_lot']} وخطوة {ins['lot_step']}.
 
-**التكاليف (افتراضات في غياب بيانات وسيط):**
-- السبريد: السبريد الفعلي من بيانات Dukascopy (ASK − BID) لكل شمعة، بحد أدنى {cost['spread_floor']}$ للأونصة.
-- العمولة: {cost['commission_per_lot_side']}$ لكل لوت لكل جهة ({cost['commission_per_lot_side']*2}$ ذهاباً وإياباً).
-- الانزلاق: {cost['slippage_market']}$ لأوامر السوق و{cost['slippage_stop']}$ لأوامر وقف الخسارة.
-- التبييت: {cost['swap_long_annual_pct']}% سنوياً للشراء و{cost['swap_short_annual_pct']}% للبيع من القيمة الاسمية، ×3 ليلة الأربعاء.
+{_costs_text(meta)}
 
 **التنفيذ:** القرار عند إغلاق الشمعة والتنفيذ عند افتتاح الشمعة التالية؛ وقف الخسارة وجني الربح داخل الشمعة،
 وإذا لُمسا معاً في الشمعة نفسها يُفترض أن الوقف ضُرب أولاً (تحفّظ). صفقة واحدة فقط في كل وقت: لا شبكات، لا مضاعفة، لا تعديل للمتوسط.
@@ -440,14 +471,41 @@ def page_assumptions():
 تراجع ≤ {crit['max_drawdown']*100:.0f}%، خطر إفلاس ≤ {crit['max_risk_of_ruin']*100:.0f}%، سنوات رابحة ≥ {crit['min_positive_year_ratio']*100:.0f}%،
 ربح في سيناريو الضغط المركّب، وشارب مُصحَّح لتعدد الاختبارات (DSR) ≥ {crit['min_deflated_sharpe']}. ثم يجب أن تبقى رابحة (PF ≥ 1) في الاختبار النهائي.
 """)
+    broker = meta.get("broker") or {}
+    if broker.get("sources"):
+        st.subheader("مصادر تكاليف الوسيط")
+        for src in broker["sources"]:
+            st.markdown(f"- <span dir='ltr'>{src['url']}</span> — {src['what']}", unsafe_allow_html=True)
+        st.caption(f"تاريخ الجمع: {broker.get('retrieved', '')}")
+        for n in broker.get("notes_ar", []):
+            st.markdown(f"- {n}")
+        with st.expander("القيم المنشورة كما وردت"):
+            st.json(broker.get("published", {}))
     st.json(c, expanded=False)
+
+
+def _costs_text(meta: dict) -> str:
+    cost = meta["config"]["costs"]
+    if cost.get("spread_mode") == "typical_profile":
+        return f"""**التكاليف — منشورة من Equiti Brokerage (Seychelles) Limited، الحساب القياسي:**
+- السبريد: النموذجي المنشور للذهب {cost['typical_spread']}$ للأونصة، موزّعاً على ساعات اليوم بشكله الحقيقي من Dukascopy (يتسع عند التبييت الليلي)، بحيث يساوي وسيط كل سنة {cost['typical_spread']}$.
+- العمولة: {cost['commission_per_lot_side']}$ (الحساب القياسي بلا عمولة).
+- الانزلاق (لا ينشره أي وسيط — افتراض): {cost['slippage_market']}$ لأوامر السوق و{cost['slippage_stop']}$ لأوامر وقف الخسارة.
+- التبييت: المنشور −67.766 نقطة للشراء و+26.734 للبيع لكل لوت لكل ليلة (آخر تحديث 26/10/2026)، حُوِّل بسعر الذهب يومها إلى {cost['swap_long_annual_pct']}% و+{cost['swap_short_annual_pct']}% سنوياً من القيمة الاسمية، ×3 ليلة الأربعاء.
+"""
+    return f"""**التكاليف (افتراضات في غياب بيانات وسيط):**
+- السبريد: السبريد الفعلي من بيانات Dukascopy (ASK − BID) لكل شمعة، بحد أدنى {cost['spread_floor']}$ للأونصة.
+- العمولة: {cost['commission_per_lot_side']}$ لكل لوت لكل جهة ({cost['commission_per_lot_side']*2}$ ذهاباً وإياباً).
+- الانزلاق: {cost['slippage_market']}$ لأوامر السوق و{cost['slippage_stop']}$ لأوامر وقف الخسارة.
+- التبييت: {cost['swap_long_annual_pct']}% سنوياً للشراء و{cost['swap_short_annual_pct']}% للبيع من القيمة الاسمية، ×3 ليلة الأربعاء.
+"""
 
 
 def page_synthetic():
     st.title("🧪 التحقق من صحة المحرك — بيانات اصطناعية")
     banner("⚠️ بيانات اصطناعية (مسار عشوائي مُولَّد) — هذه الصفحة تختبر صحة المحرك والمنهجية فقط، "
            "وليست نتائج أداء ولا علاقة لها بسعر الذهب الحقيقي.", "synth")
-    ev = load_json(str(SYNTH / "engine_validation.json"))
+    ev = load_json(str(SYNTH_R1 / "engine_validation.json"))
     if not ev:
         st.info("شغّل scripts/engine_validation.py")
         return
@@ -475,6 +533,13 @@ def page_synthetic():
         st.caption("قبل إضافة شرط DSR مرّت 4 من 56 زوجاً بشروط التطوير على الضجيج في نمط اللوتات الكسرية؛ "
                    "لذلك أُضيف التصحيح لتعدد الاختبارات قبل تشغيل البيانات الحقيقية.")
     lb = leaderboard(SYNTH)
+    if lb is not None and SYNTH != SYNTH_R1:
+        st.subheader("5) فحص الأسعار العشوائية لهذه الجولة")
+        nm_s = near_misses(SYNTH, "fractional")
+        cards([("أزواج مختبرة", fmt(len(lb), 0)),
+               ("مرشّحة كذباً — حساب 500$", fmt(int((lb["status"] == "candidate").sum()), 0)),
+               ("مرشّحة كذباً — لوتات كسرية", fmt(int((lb["frac_status"] == "candidate").sum()), 0)),
+               ("اجتازت كل الشروط عدا DSR", fmt(len(nm_s), 0), "على أسعار عشوائية")])
     if lb is not None:
         with st.expander("نتائج الاستراتيجيات على البيانات الاصطناعية (للتحقق فقط)"):
             st.dataframe(lb[["strategy", "timeframe", "oos_net_pct", "oos_pf", "oos_trades", "status",

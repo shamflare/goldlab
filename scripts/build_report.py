@@ -50,13 +50,22 @@ def main():
         REAL, OUT = Path(sys.argv[1]), Path(sys.argv[2])
     lb = pd.read_parquet(REAL / "leaderboard.parquet")
     meta = json.loads((REAL / "meta.json").read_text())
-    dq = json.loads((REAL / "data_quality.json").read_text()) if (REAL / "data_quality.json").exists() else {}
+    dq_path = REAL / "data_quality.json"
+    if not dq_path.exists():  # the data are shared by all research rounds
+        dq_path = ROOT / "results" / "real" / "data_quality.json"
+    dq = json.loads(dq_path.read_text()) if dq_path.exists() else {}
     S = summaries()
     lb["tf_order"] = lb["timeframe"].map({t: i for i, t in enumerate(TF_ORDER)})
     lb = lb.sort_values(["strategy", "tf_order"])
-    md = ["# نتائج GoldLab التفصيلية (مولَّدة آلياً من `results/real`)", "",
+    try:
+        rel = REAL.resolve().relative_to(ROOT)
+    except ValueError:
+        rel = REAL
+    broker = meta.get("broker") or {}
+    md = [f"# نتائج GoldLab التفصيلية (مولَّدة آلياً من `{rel}`)", "",
           f"> وقت التوليد: {meta['generated_utc']} — بيانات حقيقية: {not meta['synthetic_data']} — "
-          f"أزواج مكتملة: {meta['completed']}/{meta['jobs']}", ""]
+          f"أزواج مكتملة: {meta['completed']}/{meta['jobs']}"
+          + (f" — تكاليف: {broker.get('name_ar')}" if broker else ""), ""]
     # ---- data
     if dq:
         md += ["## البيانات", ""]

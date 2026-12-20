@@ -1,0 +1,73 @@
+{
+ "generated_utc": "2026-12-19T03:06:44+00:00",
+ "synthetic_data": false,
+ "config": {
+  "instrument": {
+   "symbol": "XAUUSD",
+   "contract_size": 100.0,
+   "min_lot": 0.01,
+   "lot_step": 0.01,
+   "max_lot": 50.0,
+   "digits": 2
+  },
+  "costs": {
+   "spread_floor": 0.3,
+   "spread_multiplier": 1.0,
+   "commission_per_lot_side": 3.5,
+   "slippage_market": 0.05,
+   "slippage_stop": 0.15,
+   "swap_long_annual_pct": -6.0,
+   "swap_short_annual_pct": -1.5,
+   "swap_multiplier": 1.0,
+   "use_data_spread": true
+  },
+  "account": {
+   "initial_balance": 500.0,
+   "leverage": 100.0,
+   "stop_out_level": 0.5,
+   "risk_per_trade": 0.01,
+   "max_risk_per_trade": 0.03,
+   "fractional_lots": false
+  },
+  "research": {
+   "data_start": "2016-01-01",
+   "dev_end": "2025-01-01",
+   "is_years": 3,
+   "oos_years": 1,
+   "first_oos_year": 2019,
+   "min_is_trades": 20,
+   "mc_simulations": 3000,
+   "mc_seed": 20260101,
+   "ruin_drawdown": 0.5,
+   "timeframes": [
+    "M5",
+    "M15",
+    "M30",
+    "H1",
+    "H4",
+    "D1"
+   ]
+  },
+  "criteria": {
+   "min_oos_trades": 60,
+   "min_profit_factor": 1.15,
+   "max_drawdown": 0.3,
+   "max_risk_of_ruin": 0.05,
+   "min_positive_year_ratio": 0.5,
+   "stress_must_be_profitable": true,
+   "min_deflated_sharpe": 0.95
+  }
+ },
+ "stress_months": [
+  "2026-02",
+  "2026-01",
+  "2026-03",
+  "2020-03",
+  "2025-10",
+  "2026-11"
+ ],
+ "jobs": 56,
+ "completed": 56,
+ "errors": {},
+ "runtime_sec": 20.1
+}
